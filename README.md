@@ -1,0 +1,38 @@
+# gerefa
+
+One command for the tools an organization's repos already have. Each repo declares its commands in its own `pyproject.toml`, and `gerefa` finds them, picks the environment, gets the credentials and runs each command in that repo's own Python environment.
+
+This repo has two packages:
+
+- [`gerefa`](packages/gerefa) is the core. It has no organization's hostnames, accounts or commands in it.
+- [`ol-cli`](packages/ol-cli) is MIT Open Learning's distribution, which provides the `ol` command.
+
+A gerefa (reeve) carried out the business of the witan, the Old English king's council, in his own district. [witan](https://github.com/mitodl/agent-kit) is our tool for shared memory and coordination.
+
+## Status
+
+Early. Running repo commands works. Login, machine setup and local stacks aren't here yet, and nothing is on PyPI.
+
+## Try it
+
+```sh
+uv sync
+uv run ol --help
+uv run ol commands
+```
+
+`ol` looks for checkouts in `~/code/mitodl`. Set `OL_WORKSPACE_ROOT` if yours are somewhere else.
+
+## Development
+
+```sh
+uv run pytest
+uv run mypy
+uv run prek run --all-files
+```
+
+A test fails if the core mentions MIT or our hostnames. Put that data in `packages/ol-cli/src/ol_cli/registry.toml`.
+
+## License
+
+BSD-3-Clause

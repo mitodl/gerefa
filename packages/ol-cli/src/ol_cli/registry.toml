@@ -1,0 +1,58 @@
+# MIT Open Learning's data for gerefa, validated by gerefa.registry.Registry.
+# Endpoints only. Nothing in this file is secret.
+
+workspace_root = "~/code/mitodl"
+
+[environments]
+local = "Your machine"
+ci = "CI"
+qa = "QA (RC)"
+production = "Production"
+
+[repos]
+ol-infrastructure = "https://github.com/mitodl/ol-infrastructure"
+ol-data-platform = "https://github.com/mitodl/ol-data-platform"
+lehrer = "https://github.com/mitodl/lehrer"
+
+# A repo can only add commands to a group listed here, under the repos listed.
+[groups]
+stack = { help = "Run the local stacks", repos = ["ol-infrastructure", "ol-data-platform"] }
+pr = { help = "Find where a PR is deployed and what it changes", repos = ["ol-infrastructure"] }
+pipeline = { help = "Order and set Concourse pipelines", repos = ["ol-infrastructure"] }
+model = { help = "Develop and check dbt models", repos = ["ol-data-platform"] }
+source = { help = "Track what we ingest", repos = ["ol-data-platform"] }
+catalog = { help = "Publish to the data catalog", repos = ["ol-data-platform"] }
+dashboard = { help = "Manage Superset assets and access", repos = ["ol-data-platform"] }
+lake = { help = "Maintain the data lake and StarRocks grants", repos = ["ol-data-platform"] }
+image = { help = "Build Open edX images", repos = ["lehrer"] }
+org = { help = "Check deployed settings against code", repos = ["ol-infrastructure"] }
+
+[services.vault.environments]
+ci = { url = "https://vault-ci.odl.mit.edu" }
+qa = { url = "https://vault-qa.odl.mit.edu" }
+production = { url = "https://vault-production.odl.mit.edu" }
+
+[services.keycloak.environments]
+ci = { url = "https://sso-ci.ol.mit.edu" }
+qa = { url = "https://sso-qa.ol.mit.edu" }
+production = { url = "https://sso.ol.mit.edu" }
+
+[services.starrocks.environments]
+local = { host = "127.0.0.1", port = 9030 }
+ci = { host = "lakehouse.ci.starrocks.ol.mit.edu", port = 9030 }
+qa = { host = "lakehouse.qa.starrocks.ol.mit.edu", port = 9030 }
+production = { host = "lakehouse.starrocks.ol.mit.edu", port = 9030 }
+
+[services.superset.environments]
+ci = { url = "https://bi-ci.ol.mit.edu" }
+qa = { url = "https://bi-qa.ol.mit.edu" }
+production = { url = "https://bi.ol.mit.edu" }
+
+[services.openmetadata.environments]
+ci = { url = "https://open-metadata-ci.ol.mit.edu" }
+qa = { url = "https://open-metadata-qa.ol.mit.edu" }
+production = { url = "https://data.ol.mit.edu" }
+
+# One instance for the whole organization, whatever --env says.
+[services.concourse]
+shared = { url = "https://cicd.odl.mit.edu" }

@@ -1,0 +1,16 @@
+[project]
+name = "ol-cli"
+version = "0.1.0"
+description = "The `ol` command: MIT Open Learning's distribution of gerefa"
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = ["gerefa>=0.1.0"]
+
+[project.scripts]
+ol = "ol_cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"

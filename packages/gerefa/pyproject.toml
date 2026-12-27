@@ -1,0 +1,16 @@
+[project]
+name = "gerefa"
+version = "0.1.0"
+description = "A reusable core for an organization's command line: one command that runs the tools each repo declares"
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = ["cyclopts>=5.7,<6", "pydantic>=2.10,<3"]
+
+[project.entry-points."gerefa.credential_providers"]
+environment = "gerefa.credentials:EnvironmentProvider"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
