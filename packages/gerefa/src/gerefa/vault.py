@@ -29,7 +29,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from pydantic import AwareDatetime, BaseModel, ValidationError
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
 from gerefa.credentials import Credential, CredentialRequest
 from gerefa.errors import GerefaError, NotLoggedInError, UnavailableError
@@ -44,6 +44,8 @@ REQUEST_TIMEOUT_SECONDS = 10
 LOCK_POLL_SECONDS = 0.2
 SHUTDOWN_POLL_SECONDS = 0.05
 FORBIDDEN = 403
+# Printable, with no spaces: anything else can't go in a request header.
+TOKEN_PATTERN = r"^[!-~]+$"
 
 
 class _AuthUrl(BaseModel):
@@ -55,7 +57,7 @@ class _AuthUrlReply(BaseModel):
 
 
 class _Auth(BaseModel):
-    client_token: str
+    client_token: str = Field(pattern=TOKEN_PATTERN)
 
 
 class _LoginReply(BaseModel):
@@ -128,7 +130,7 @@ def cached_token(address: str, role: str) -> VaultToken | None:
         return None
     # A token someone saved by hand may end in a newline.
     token = token.strip() if isinstance(token, str) else ""
-    if not re.fullmatch(r"[!-~]+", token):
+    if not re.fullmatch(TOKEN_PATTERN, token):
         return None
     return _look_up(address, token)
 
@@ -235,7 +237,7 @@ def _refusal(error: HTTPError) -> str:
     try:
         errors = json.load(error)["errors"]
         return "; ".join(str(e) for e in errors) or f"HTTP {error.code}"
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, HTTPException, ValueError, KeyError, TypeError):
         return f"HTTP {error.code}"
 
 

@@ -37,6 +37,7 @@ class FakeVault:
         self.raw: bytes | None = None
         self.location: str | None = None
         self.seen_tokens: list[str | None] = []
+        self.suffix = ""
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -64,7 +65,7 @@ class FakeVault:
                     self.send_header("Location", fake.location)
                     self.end_headers()
                 elif fake.raw is not None:
-                    self.send_response(200)
+                    self.send_response(fake.status or 200)
                     self.send_header("Content-Length", str(len(fake.raw) or 9))
                     self.end_headers()
                     self.wfile.write(fake.raw)
@@ -83,7 +84,7 @@ class FakeVault:
                     fake.logins.append(query)
                     token = f"token-{len(fake.logins)}"
                     fake.valid.add(token)
-                    self.reply(200, {"auth": {"client_token": token}})
+                    self.reply(200, {"auth": {"client_token": token + fake.suffix}})
 
             def log_message(self, format: str, *args: object) -> None: ...
 
@@ -279,6 +280,21 @@ def test_a_reply_that_is_not_vaults(fake, raw: bytes) -> None:
     with pytest.raises(GerefaError) as caught:
         vault.cached_token(fake.address, "developer")
     assert "hvs.SECRET" not in str(caught.value)
+
+
+def test_an_error_that_is_cut_short(fake) -> None:
+    fake.raw, fake.status = b"", 500
+    save(fake.address, "hvs.SECRET")
+    with pytest.raises(GerefaError, match="HTTP 500"):
+        vault.cached_token(fake.address, "developer")
+
+
+def test_a_new_token_that_cannot_be_sent(fake, browser) -> None:
+    fake.suffix = "\n"
+    browser({"state": "right", "code": "c"})
+    with pytest.raises(GerefaError) as caught:
+        vault.log_in(fake.address, "developer")
+    assert "token-1" not in str(caught.value)
 
 
 def test_slow_clients_and_a_blocking_browser_do_not_hold_up_the_login(
