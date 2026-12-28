@@ -33,6 +33,10 @@ class FakeVault:
         self.logins: list[dict[str, str]] = []
         self.requested: list[dict[str, str]] = []
         self.status: int | None = None
+        # Sent as they are in place of the lookup reply.
+        self.raw: bytes | None = None
+        self.location: str | None = None
+        self.seen_tokens: list[str | None] = []
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -54,7 +58,17 @@ class FakeVault:
 
             def do_GET(self) -> None:
                 parts = urlsplit(self.path)
-                if fake.status:
+                fake.seen_tokens.append(self.headers["X-Vault-Token"])
+                if fake.location:
+                    self.send_response(307)
+                    self.send_header("Location", fake.location)
+                    self.end_headers()
+                elif fake.raw is not None:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(fake.raw) or 9))
+                    self.end_headers()
+                    self.wfile.write(fake.raw)
+                elif fake.status:
                     self.reply(fake.status, {"errors": ["sealed"]})
                 elif parts.path.endswith("lookup-self"):
                     if self.headers["X-Vault-Token"] in fake.valid:
@@ -84,7 +98,9 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeVault]
         probe.bind(("localhost", 0))
         monkeypatch.setattr(vault, "CALLBACK_PORT", probe.getsockname()[1])
     fake = FakeVault()
-    threading.Thread(target=fake.server.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=fake.server.serve_forever, args=(0.02,), daemon=True
+    ).start()
     yield fake
     fake.server.shutdown()
     fake.server.server_close()
@@ -199,8 +215,9 @@ def test_an_expired_token_needs_a_new_login(fake, browser) -> None:
     browser({"state": "right", "code": "c"})
     vault.log_in(fake.address, "developer")
     fake.valid.clear()
-    with pytest.raises(NotLoggedInError, match="login vault --env qa --role developer"):
+    with pytest.raises(NotLoggedInError, match="not logged in") as caught:
         vault.VaultProvider().get(request(fake.address, interactive=False))
+    assert caught.value.login == "login vault --env qa --role developer"
     browser({"state": "right", "code": "c"})
     renewed = vault.VaultProvider().get(request(fake.address, interactive=True))
     assert renewed.variables["VAULT_TOKEN"] == "token-2"
@@ -213,6 +230,107 @@ def test_an_unreachable_vault_is_not_a_missing_login(fake, browser) -> None:
     with pytest.raises(GerefaError, match="sealed") as caught:
         vault.VaultProvider().get(request(fake.address, interactive=True))
     assert not isinstance(caught.value, NotLoggedInError)
+
+
+def save(address: str, token: str) -> None:
+    path = vault.cache_path(address, "developer")
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"token": token}))
+
+
+def test_a_token_saved_by_hand(fake) -> None:
+    fake.valid.add("hvs.SECRET")
+    save(fake.address, "hvs.SECRET\n")
+    found = vault.cached_token(fake.address, "developer")
+    assert found and found.token == "hvs.SECRET"
+    save(fake.address, "hvs.SECRET\nX-Other: 1")
+    assert vault.cached_token(fake.address, "developer") is None
+
+
+def test_the_token_does_not_follow_a_redirect(fake) -> None:
+    other = FakeVault()
+    threading.Thread(
+        target=other.server.serve_forever, args=(0.02,), daemon=True
+    ).start()
+    fake.location = f"{other.address}/v1/auth/token/lookup-self"
+    save(fake.address, "hvs.SECRET")
+    with pytest.raises(GerefaError, match="HTTP 307"):
+        vault.cached_token(fake.address, "developer")
+    other.server.shutdown()
+    other.server.server_close()
+    assert other.seen_tokens == []
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"",
+        b"<html>",
+        b"[]",
+        b"{}",
+        b'{"data": null}',
+        b'{"data": {}}',
+        b'{"data": {"expire_time": "hvs.SECRET"}}',
+    ],
+)
+def test_a_reply_that_is_not_vaults(fake, raw: bytes) -> None:
+    fake.raw = raw
+    save(fake.address, "hvs.SECRET")
+    with pytest.raises(GerefaError) as caught:
+        vault.cached_token(fake.address, "developer")
+    assert "hvs.SECRET" not in str(caught.value)
+
+
+def test_slow_clients_and_a_blocking_browser_do_not_hold_up_the_login(
+    fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done, closed = threading.Event(), threading.Event()
+
+    def browse(_url: str) -> None:
+        # A text browser: it follows the redirect itself, and then stays open.
+        address = ("localhost", vault.CALLBACK_PORT)
+        silent = [socket.create_connection(address) for _ in range(5)]
+        visit(state="right", code="ours")
+        done.wait(5)
+        closed.set()
+        for connection in silent:
+            connection.close()
+
+    monkeypatch.setattr(vault.webbrowser, "open", browse)
+    monkeypatch.setattr(vault, "LOGIN_TIMEOUT_SECONDS", 3)
+    try:
+        assert vault.log_in(fake.address, "developer").token == "token-1"
+        assert not closed.is_set()
+    finally:
+        done.set()
+
+
+@pytest.mark.parametrize(
+    ("family", "host"),
+    [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")],
+)
+def test_login_refuses_when_someone_else_listens(
+    fake, browser, family: socket.AddressFamily, host: str
+) -> None:
+    browser()
+    with socket.socket(family) as other:
+        try:
+            other.bind((host, vault.CALLBACK_PORT))
+        except OSError:
+            pytest.skip(f"no {host} here")
+        other.listen()
+        with pytest.raises(GerefaError, match="can't listen on port"):
+            vault.log_in(fake.address, "developer")
+
+
+def test_a_login_that_waits_says_so(
+    fake, browser, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setattr(vault, "LOGIN_TIMEOUT_SECONDS", 0.3)
+    lock = vault.cache_path(fake.address, "developer").with_suffix(".lock")
+    with vault._lock(lock), pytest.raises(GerefaError, match="another terminal"):
+        vault.log_in(fake.address, "developer")
+    assert "Waiting for a login" in capsys.readouterr().err
 
 
 def test_an_environment_without_vault(fake) -> None:
@@ -288,6 +406,13 @@ def test_status_exits_1_when_it_cannot_check(registry, fake, browser, capsys) ->
     fake.status = 503
     assert run(registry, "status") == 1
     assert "qa  developer  error" in capsys.readouterr().out
+
+
+def test_the_hint_is_a_command_you_can_run(registry, demo, workspace: Path) -> None:
+    (workspace / "registry.toml").write_text((workspace / "vault.toml").read_text())
+    result = demo("login", "vault", "--env", "qa")
+    assert result.returncode == 2
+    assert "Run `demo login vault --env qa --role developer`" in result.stderr
 
 
 @pytest.mark.parametrize(

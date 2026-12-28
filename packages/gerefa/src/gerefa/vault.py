@@ -1,28 +1,35 @@
 """HashiCorp Vault tokens: one browser login, shared through a cache on disk.
 
-Each token is cached at `<address>_<role>.json`, in `$VAULT_TOKEN_CACHE_DIR` or
-`~/.cache/vault`. Other tools read those files, so the name and the `token` key
+Each token is cached at `<address>_<role>.json`, in `$VAULT_TOKEN_CACHE_DIR`,
+`$XDG_CACHE_HOME/vault` or `~/.cache/vault`. Other tools read those files, so the name and the `token` key
 can't change without changing them too.
 """
 
 import contextlib
+import errno
 import fcntl
 import json
 import os
+import re
 import secrets
+import socket
 import sys
 import tempfile
+import threading
 import time
 import webbrowser
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.client import HTTPException
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from pydantic import AwareDatetime, BaseModel, ValidationError
 
 from gerefa.credentials import Credential, CredentialRequest
 from gerefa.errors import GerefaError, NotLoggedInError, UnavailableError
@@ -34,7 +41,34 @@ CALLBACK_PATH = "/oidc/callback"
 REDIRECT_URI = f"http://localhost:{CALLBACK_PORT}{CALLBACK_PATH}"
 LOGIN_TIMEOUT_SECONDS = 180
 REQUEST_TIMEOUT_SECONDS = 10
+LOCK_POLL_SECONDS = 0.2
+SHUTDOWN_POLL_SECONDS = 0.05
 FORBIDDEN = 403
+
+
+class _AuthUrl(BaseModel):
+    auth_url: str
+
+
+class _AuthUrlReply(BaseModel):
+    data: _AuthUrl
+
+
+class _Auth(BaseModel):
+    client_token: str
+
+
+class _LoginReply(BaseModel):
+    auth: _Auth
+
+
+class _TokenInfo(BaseModel):
+    # Required, though it is null for a token that never expires.
+    expire_time: AwareDatetime | None
+
+
+class _LookupReply(BaseModel):
+    data: _TokenInfo
 
 
 @dataclass(frozen=True)
@@ -64,11 +98,12 @@ class VaultProvider:
         found = cached_token(address, request.role)
         if found is None:
             if not request.interactive:
-                msg = (
-                    f"not logged in to {address} as {request.role}. Run `login "
-                    f"{request.name} --env {request.environment} --role {request.role}`"
+                msg = f"not logged in to {address} as {request.role}"
+                login = (
+                    f"login {request.name} --env {request.environment} "
+                    f"--role {request.role}"
                 )
-                raise NotLoggedInError(msg)
+                raise NotLoggedInError(msg, login)
             found = log_in(address, request.role)
         variables = {"VAULT_ADDR": address, "VAULT_TOKEN": found.token}
         return Credential(variables, found.expires_at)
@@ -91,7 +126,11 @@ def cached_token(address: str, role: str) -> VaultToken | None:
         token = data["token"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return _look_up(address, token) if isinstance(token, str) and token else None
+    # A token someone saved by hand may end in a newline.
+    token = token.strip() if isinstance(token, str) else ""
+    if not re.fullmatch(r"[!-~]+", token):
+        return None
+    return _look_up(address, token)
 
 
 def log_in(address: str, role: str) -> VaultToken:
@@ -122,7 +161,20 @@ def _lock(path: Path) -> Iterator[None]:
         msg = f"can't write to the token cache: {error}"
         raise GerefaError(msg) from error
     with handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        deadline = time.monotonic() + LOGIN_TIMEOUT_SECONDS
+        waiting = False
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not waiting:
+                    print("Waiting for a login in another terminal.", file=sys.stderr)
+                    waiting = True
+                if time.monotonic() > deadline:
+                    msg = "another terminal has had a login open for too long"
+                    raise GerefaError(msg) from None
+                time.sleep(LOCK_POLL_SECONDS)
         yield
 
 
@@ -139,13 +191,21 @@ def _write_private(path: Path, text: str) -> None:
         raise
 
 
-def _call(
+class _NoRedirects(HTTPRedirectHandler):
+    """Fail on a redirect, which would send the token to whatever host it names."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        """Turn the redirect into an HTTPError."""
+
+
+def _call[Reply: BaseModel](
+    model: type[Reply],
     address: str,
     path: str,
     *,
     token: str | None = None,
     body: Mapping[str, str] | None = None,
-) -> dict[str, Any]:
+) -> Reply:
     """Call Vault's API. An HTTPError is the caller's to explain."""
     headers = {"X-Vault-Request": "true"}
     if token:
@@ -153,14 +213,21 @@ def _call(
     data = json.dumps(body).encode() if body is not None else None
     request = Request(f"{address}/v1/{path}", data=data, headers=headers)
     try:
-        with urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            reply: dict[str, Any] = json.load(response)
-            return reply
+        with build_opener(_NoRedirects).open(
+            request, timeout=REQUEST_TIMEOUT_SECONDS
+        ) as response:
+            text = response.read()
     except HTTPError:
         raise
-    except (URLError, OSError, ValueError) as error:
+    except (OSError, HTTPException) as error:
         msg = f"can't reach Vault at {address}: {error}"
         raise GerefaError(msg) from error
+    try:
+        return model.model_validate_json(text)
+    except ValidationError:
+        # The error would quote the reply, which can hold a token.
+        msg = f"{address} sent a reply that isn't Vault's"
+        raise GerefaError(msg) from None
 
 
 def _refusal(error: HTTPError) -> str:
@@ -175,27 +242,36 @@ def _refusal(error: HTTPError) -> str:
 def _look_up(address: str, token: str) -> VaultToken | None:
     """Ask Vault about a token. None means that Vault no longer accepts it."""
     try:
-        data = _call(address, "auth/token/lookup-self", token=token)["data"]
+        reply = _call(_LookupReply, address, "auth/token/lookup-self", token=token)
     except HTTPError as error:
         if error.code == FORBIDDEN:
             return None
         msg = f"can't check the token for {address}: {_refusal(error)}"
         raise GerefaError(msg) from error
-    expires = data.get("expire_time")
-    return VaultToken(token, datetime.fromisoformat(expires) if expires else None)
+    return VaultToken(token, reply.data.expire_time)
 
 
-class _CallbackServer(HTTPServer):
-    """Wait for the redirect that carries this login's `state`."""
-
-    allow_reuse_address = True
+class _Redirect:
+    """Where the callback leaves the outcome of the login with this `state`."""
 
     def __init__(self, state: str) -> None:
         self.state = state
         self.code: str | None = None
         self.refusal: str | None = None
-        # Not all interfaces: only this machine's browser should reach it.
-        super().__init__(("localhost", CALLBACK_PORT), _CallbackHandler)
+        self.arrived = threading.Event()
+
+
+class _CallbackServer(ThreadingHTTPServer):
+    """Listen on one loopback address.
+
+    Each connection gets a thread, so that a slow client can't hold up the
+    login's own redirect.
+    """
+
+    def __init__(self, family: socket.AddressFamily, host: str, found: _Redirect):
+        self.address_family = family
+        self.found = found
+        super().__init__((host, CALLBACK_PORT), _CallbackHandler)
 
     def handle_error(self, request: object, client_address: object) -> None:
         """Ignore a broken connection. The login's own redirect may still come."""
@@ -203,7 +279,6 @@ class _CallbackServer(HTTPServer):
 
 class _CallbackHandler(BaseHTTPRequestHandler):
     server: _CallbackServer
-    # A client that connects and sends nothing can't hold up the login.
     timeout = 5
 
     def do_GET(self) -> None:
@@ -212,17 +287,19 @@ class _CallbackHandler(BaseHTTPRequestHandler):
         # Anything on this machine, or any web page, can send a request here. One
         # without this login's state is somebody else's, so keep waiting.
         if parts.path != CALLBACK_PATH or not secrets.compare_digest(
-            query.get("state", "").encode(), self.server.state.encode()
+            query.get("state", "").encode(), self.server.found.state.encode()
         ):
             self._reply(400, "This isn't the login that is in progress.")
         elif code := query.get("code"):
-            self.server.code = code
-            self._reply(200, "You are logged in. You can close this tab.")
+            self._reply(200, "Go back to the terminal. You can close this tab.")
+            self.server.found.code = code
+            self.server.found.arrived.set()
         else:
-            self.server.refusal = query.get("error_description") or query.get(
+            self._reply(400, "The login failed. The terminal says why.")
+            self.server.found.refusal = query.get("error_description") or query.get(
                 "error", "no code was returned"
             )
-            self._reply(400, "The login failed. The terminal says why.")
+            self.server.found.arrived.set()
 
     def _reply(self, status: int, text: str) -> None:
         self.send_response(status)
@@ -240,6 +317,7 @@ def _browser_login(address: str, role: str) -> str:
     client_nonce = secrets.token_urlsafe(32)
     try:
         url = _call(
+            _AuthUrlReply,
             address,
             "auth/oidc/oidc/auth_url",
             body={
@@ -247,14 +325,18 @@ def _browser_login(address: str, role: str) -> str:
                 "redirect_uri": REDIRECT_URI,
                 "client_nonce": client_nonce,
             },
-        )["data"]["auth_url"]
+        ).data.auth_url
         if not url:
             msg = f"{address} has no OIDC role {role!r} that can log in here"
             raise GerefaError(msg)
         query = parse_qs(urlsplit(url).query)
+        if "state" not in query or "nonce" not in query:
+            msg = f"{address} sent a login address without a state and nonce"
+            raise GerefaError(msg)
         state, nonce = query["state"][0], query["nonce"][0]
         code = _wait_for_code(url, state)
         reply = _call(
+            _LoginReply,
             address,
             "auth/oidc/oidc/callback?"
             + urlencode(
@@ -269,29 +351,51 @@ def _browser_login(address: str, role: str) -> str:
     except HTTPError as error:
         msg = f"{address} refused the login as {role}: {_refusal(error)}"
         raise GerefaError(msg) from None
-    token: str = reply["auth"]["client_token"]
-    return token
+    return reply.auth.client_token
+
+
+def _listen(found: _Redirect) -> list[_CallbackServer]:
+    """Listen on both loopback addresses, since `localhost` can mean either.
+
+    Listening on only one would let another process take the other and receive
+    the redirect.
+    """
+    servers: list[_CallbackServer] = []
+    try:
+        servers.append(_CallbackServer(socket.AF_INET, "127.0.0.1", found))
+        try:
+            servers.append(_CallbackServer(socket.AF_INET6, "::1", found))
+        except OSError as error:
+            # This machine has no IPv6, so nothing else can listen there either.
+            if error.errno not in {errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT}:
+                raise
+    except OSError as error:
+        for server in servers:
+            server.server_close()
+        msg = f"can't listen on port {CALLBACK_PORT} for the login: {error}"
+        raise GerefaError(msg) from error
+    return servers
 
 
 def _wait_for_code(url: str, state: str) -> str:
+    found = _Redirect(state)
+    servers = _listen(found)
+    for server in servers:
+        threading.Thread(
+            target=server.serve_forever, args=(SHUTDOWN_POLL_SECONDS,), daemon=True
+        ).start()
     try:
-        server = _CallbackServer(state)
-    except OSError as error:
-        msg = f"can't listen on port {CALLBACK_PORT} for the login: {error}"
-        raise GerefaError(msg) from error
-    with server:
         print(f"Log in with your browser. If it doesn't open:\n{url}", file=sys.stderr)
-        webbrowser.open(url)
-        deadline = time.monotonic() + LOGIN_TIMEOUT_SECONDS
-        while server.code is None and server.refusal is None:
-            server.timeout = deadline - time.monotonic()
-            if server.timeout <= 0:
-                msg = (
-                    f"nobody finished the login within {LOGIN_TIMEOUT_SECONDS} seconds"
-                )
-                raise GerefaError(msg)
-            server.handle_request()
-    if server.code is None:
-        msg = f"the login failed: {server.refusal}"
+        # A text browser doesn't return until it closes, so don't wait for it.
+        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+        if not found.arrived.wait(LOGIN_TIMEOUT_SECONDS):
+            msg = f"nobody finished the login within {LOGIN_TIMEOUT_SECONDS} seconds"
+            raise GerefaError(msg)
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+    if found.code is None:
+        msg = f"the login failed: {found.refusal}"
         raise GerefaError(msg)
-    return server.code
+    return found.code

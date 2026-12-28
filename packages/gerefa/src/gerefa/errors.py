@@ -10,7 +10,11 @@ class UsageError(GerefaError):
 
 
 class NotLoggedInError(GerefaError):
-    """The credential exists, but someone has to log in to get it."""
+    """The credential isn't here yet. `login` is the command that gets it, if any."""
+
+    def __init__(self, message: str, login: str | None = None) -> None:
+        super().__init__(message)
+        self.login = login
 
 
 class UnavailableError(GerefaError):

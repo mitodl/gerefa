@@ -14,7 +14,7 @@ from cyclopts import App, CycloptsError, Parameter
 from gerefa.catalog import Catalog, load_catalog
 from gerefa.config import Settings, load_settings
 from gerefa.dispatch import execute, prepare
-from gerefa.errors import GerefaError
+from gerefa.errors import GerefaError, NotLoggedInError
 from gerefa.login import add_commands
 from gerefa.registry import Registry, load_registry
 
@@ -148,6 +148,10 @@ def main(distribution: Distribution, tokens: list[str]) -> int:
         return USAGE_ERROR
     except ImportError as error:
         print(f"{name}: an extension can't be loaded: {error}", file=sys.stderr)
+        return USAGE_ERROR
+    except NotLoggedInError as error:
+        hint = f". Run `{name} {error.login}`" if error.login else ""
+        print(f"{name}: {error}{hint}", file=sys.stderr)
         return USAGE_ERROR
     except GerefaError as error:
         print(f"{name}: {error}", file=sys.stderr)
