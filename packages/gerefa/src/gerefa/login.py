@@ -114,9 +114,15 @@ def add_commands(app: App, name: str, registry: Registry, interactive: bool) -> 
             env = sources[0]
         env = _one_of("--env", env, sources)
         role = _one_of("--role", role or spec.default_role, spec.roles)
-        found = load_provider(spec.provider).get(
-            _request(registry, credential, env, role, interactive)
-        )
+        provider = load_provider(spec.provider)
+        try:
+            found = provider.get(_request(registry, credential, env, role, interactive))
+        except NotLoggedInError as error:
+            if interactive or not error.login:
+                raise
+            # The usual hint would name the command that just ran.
+            msg = f"{error}. Run this again in a terminal, outside CI"
+            raise GerefaError(msg) from error
         print(
             f"{name}: {credential} for {env} as {role}, {_expiry(found.expires_at)}",
             file=sys.stderr,

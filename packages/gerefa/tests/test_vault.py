@@ -424,11 +424,35 @@ def test_status_exits_1_when_it_cannot_check(registry, fake, browser, capsys) ->
     assert "qa  developer  error" in capsys.readouterr().out
 
 
-def test_the_hint_is_a_command_you_can_run(registry, demo, workspace: Path) -> None:
+def test_the_hint_is_a_command_you_can_run(
+    registry, demo, write_repo, workspace: Path
+) -> None:
+    text = (workspace / "vault.toml").read_text()
+    text = text.replace("repos = {}", 'repos = { tools = "https://example.com" }')
+    text = text.replace(
+        "groups = {}", 'groups = { thing = { help = "Things", repos = ["tools"] } }'
+    )
+    (workspace / "registry.toml").write_text(text)
+    write_repo(
+        """[tool.gerefa.commands."thing run"]
+run = "task:main"
+help = "Run"
+effect = "read"
+env = { mode = "single", allowed = ["qa"] }
+credentials = ["vault"]
+"""
+    )
+    result = demo("thing", "run", "--env", "qa")
+    assert result.returncode == 2
+    assert "Run `demo login vault --env qa --role developer`" in result.stderr
+
+
+def test_login_without_a_terminal_says_so(registry, demo, workspace: Path) -> None:
     (workspace / "registry.toml").write_text((workspace / "vault.toml").read_text())
     result = demo("login", "vault", "--env", "qa")
     assert result.returncode == 2
-    assert "Run `demo login vault --env qa --role developer`" in result.stderr
+    assert "Run this again in a terminal" in result.stderr
+    assert "demo login" not in result.stderr
 
 
 @pytest.mark.parametrize(
