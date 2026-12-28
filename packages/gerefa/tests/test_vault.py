@@ -1,0 +1,306 @@
+"""Vault login against a fake Vault and a fake browser, over real sockets."""
+
+import json
+import socket
+import stat
+import threading
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import urlopen
+
+import pytest
+
+from gerefa import vault
+from gerefa.app import build_app
+from gerefa.catalog import load_catalog
+from gerefa.config import load_settings
+from gerefa.credentials import CredentialRequest
+from gerefa.errors import GerefaError, NotLoggedInError, UnavailableError
+from gerefa.registry import Registry, load_registry
+
+EXPIRES = "2030-01-02T03:04:05.123456789Z"
+
+
+class FakeVault:
+    """Vault's OIDC endpoints. It records the logins that reach it."""
+
+    def __init__(self) -> None:
+        self.valid: set[str] = set()
+        self.logins: list[dict[str, str]] = []
+        self.requested: list[dict[str, str]] = []
+        self.status: int | None = None
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def reply(self, status: int, data: object) -> None:
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(json.dumps(data).encode())
+
+            def do_POST(self) -> None:
+                size = int(self.headers["Content-Length"])
+                body = json.loads(self.rfile.read(size))
+                fake.requested.append(body)
+                if body["role"] == "unknown":
+                    self.reply(200, {"data": {"auth_url": ""}})
+                    return
+                query = urlencode({"state": "right", "nonce": "n"})
+                url = f"https://idp.example.com/auth?{query}"
+                self.reply(200, {"data": {"auth_url": url}})
+
+            def do_GET(self) -> None:
+                parts = urlsplit(self.path)
+                if fake.status:
+                    self.reply(fake.status, {"errors": ["sealed"]})
+                elif parts.path.endswith("lookup-self"):
+                    if self.headers["X-Vault-Token"] in fake.valid:
+                        self.reply(200, {"data": {"expire_time": EXPIRES}})
+                    else:
+                        self.reply(403, {"errors": ["permission denied"]})
+                else:
+                    query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+                    if query["code"] == "denied":
+                        self.reply(400, {"errors": ["no such claim"]})
+                        return
+                    fake.logins.append(query)
+                    token = f"token-{len(fake.logins)}"
+                    fake.valid.add(token)
+                    self.reply(200, {"auth": {"client_token": token}})
+
+            def log_message(self, format: str, *args: object) -> None: ...
+
+        self.server = ThreadingHTTPServer(("localhost", 0), Handler)
+        self.address = f"http://localhost:{self.server.server_port}"
+
+
+@pytest.fixture
+def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeVault]:
+    monkeypatch.setenv("VAULT_TOKEN_CACHE_DIR", str(tmp_path / "cache"))
+    with socket.socket() as probe:
+        probe.bind(("localhost", 0))
+        monkeypatch.setattr(vault, "CALLBACK_PORT", probe.getsockname()[1])
+    fake = FakeVault()
+    threading.Thread(target=fake.server.serve_forever, daemon=True).start()
+    yield fake
+    fake.server.shutdown()
+    fake.server.server_close()
+
+
+def visit(**query: str) -> int:
+    """Open the callback address, as the browser does."""
+    url = f"http://localhost:{vault.CALLBACK_PORT}/oidc/callback?{urlencode(query)}"
+    try:
+        with urlopen(url, timeout=5) as response:
+            return int(response.status)
+    except HTTPError as error:
+        return error.code
+
+
+@pytest.fixture
+def browser(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[int]]:
+    """Send these redirects, in order, when the login opens a browser."""
+
+    def use(*redirects: dict[str, str]) -> list[int]:
+        seen: list[int] = []
+
+        def browse() -> None:
+            seen.extend(visit(**query) for query in redirects)
+
+        monkeypatch.setattr(
+            vault.webbrowser,
+            "open",
+            lambda _url: threading.Thread(target=browse, daemon=True).start(),
+        )
+        return seen
+
+    return use
+
+
+def request(address: str, *, interactive: bool) -> CredentialRequest:
+    return CredentialRequest(
+        name="vault",
+        environment="qa",
+        role="developer",
+        interactive=interactive,
+        services={"vault": {"url": address}},
+    )
+
+
+def test_login_caches_a_private_token(fake, browser) -> None:
+    browser({"state": "right", "code": "c"})
+    provider = vault.VaultProvider()
+    first = provider.get(request(fake.address, interactive=True))
+    assert first.variables == {"VAULT_ADDR": fake.address, "VAULT_TOKEN": "token-1"}
+    assert first.expires_at and first.expires_at.year == 2030
+    assert "token-1" not in repr(first)
+    path = vault.cache_path(fake.address, "developer")
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert json.loads(path.read_text()) == {"token": "token-1"}
+    # The second command needs neither a browser nor a person.
+    again = provider.get(request(fake.address, interactive=False))
+    assert again.variables == first.variables
+    assert len(fake.logins) == 1
+
+
+def test_login_binds_the_code_to_this_process(fake, browser) -> None:
+    browser({"state": "right", "code": "c"})
+    vault.log_in(fake.address, "developer")
+    (sent,), (used,) = fake.requested, fake.logins
+    assert used["client_nonce"] == sent["client_nonce"]
+    assert len(sent["client_nonce"]) > 30
+
+
+def test_a_redirect_without_our_state_is_ignored(fake, browser) -> None:
+    seen = browser(
+        {"code": "attacker"},
+        {"state": "wrong", "code": "attacker"},
+        {"state": "wrong", "error": "access_denied"},
+        {"state": "right", "code": "ours"},
+    )
+    found = vault.log_in(fake.address, "developer")
+    assert found.token == "token-1"
+    assert "token-1" not in repr(found)
+    assert [login["code"] for login in fake.logins] == ["ours"]
+    assert seen[:3] == [400, 400, 400]
+
+
+def test_a_refused_login_says_why(fake, browser) -> None:
+    browser({"state": "right", "error": "access_denied"})
+    with pytest.raises(GerefaError, match="access_denied"):
+        vault.log_in(fake.address, "developer")
+    browser({"state": "right", "code": "denied"})
+    with pytest.raises(GerefaError, match="no such claim"):
+        vault.log_in(fake.address, "developer")
+    with pytest.raises(GerefaError, match="no OIDC role 'unknown'"):
+        vault.log_in(fake.address, "unknown")
+    assert not vault.cache_path(fake.address, "developer").exists()
+
+
+def test_login_gives_up(fake, browser, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(vault, "LOGIN_TIMEOUT_SECONDS", 0.2)
+    browser()
+    with pytest.raises(GerefaError, match="nobody finished"):
+        vault.log_in(fake.address, "developer")
+
+
+def test_two_logins_at_once_open_one_browser(fake, browser) -> None:
+    browser({"state": "right", "code": "c"})
+    with ThreadPoolExecutor(2) as pool:
+        found = pool.map(lambda _: vault.log_in(fake.address, "developer"), range(2))
+        assert {token.token for token in found} == {"token-1"}
+    assert len(fake.logins) == 1
+
+
+def test_an_expired_token_needs_a_new_login(fake, browser) -> None:
+    browser({"state": "right", "code": "c"})
+    vault.log_in(fake.address, "developer")
+    fake.valid.clear()
+    with pytest.raises(NotLoggedInError, match="login vault --env qa --role developer"):
+        vault.VaultProvider().get(request(fake.address, interactive=False))
+    browser({"state": "right", "code": "c"})
+    renewed = vault.VaultProvider().get(request(fake.address, interactive=True))
+    assert renewed.variables["VAULT_TOKEN"] == "token-2"
+
+
+def test_an_unreachable_vault_is_not_a_missing_login(fake, browser) -> None:
+    browser({"state": "right", "code": "c"})
+    vault.log_in(fake.address, "developer")
+    fake.status = 503
+    with pytest.raises(GerefaError, match="sealed") as caught:
+        vault.VaultProvider().get(request(fake.address, interactive=True))
+    assert not isinstance(caught.value, NotLoggedInError)
+
+
+def test_an_environment_without_vault(fake) -> None:
+    empty = CredentialRequest("vault", "local", "developer", interactive=True)
+    with pytest.raises(UnavailableError):
+        vault.VaultProvider().get(empty)
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", '{"token": 5}', '{"token": ""}'])
+def test_a_broken_cache_file_is_not_a_login(fake, text: str) -> None:
+    path = vault.cache_path(fake.address, "developer")
+    path.parent.mkdir()
+    path.write_text(text)
+    assert vault.cached_token(fake.address, "developer") is None
+
+
+def test_cache_name_matches_the_files_other_tools_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VAULT_TOKEN_CACHE_DIR", "/cache")
+    path = vault.cache_path("https://vault.example.com:8200", "developer")
+    assert str(path) == "/cache/https___vault.example.com_8200_developer.json"
+
+
+@pytest.fixture
+def registry(fake, workspace: Path) -> Registry:
+    path = workspace / "vault.toml"
+    path.write_text(
+        f"""
+workspace_root = "{workspace}"
+repos = {{}}
+groups = {{}}
+environments = {{ local = "Local", qa = "QA" }}
+[services.vault.environments]
+qa = {{ url = "{fake.address}" }}
+[credentials.vault]
+provider = "vault"
+roles = ["readonly", "developer"]
+default_role = "developer"
+"""
+    )
+    return load_registry(path)
+
+
+def run(registry: Registry, *tokens: str, interactive: bool = False) -> object:
+    settings = load_settings("demo", registry)
+    catalog = load_catalog(registry, settings)
+    app = build_app("demo", registry, settings, catalog, interactive=interactive)
+    return app(tokens, exit_on_error=False, result_action="return_value")
+
+
+def test_login_then_status(registry, browser, capsys) -> None:
+    browser({"state": "right", "code": "c"})
+    run(registry, "login", "vault", "--env", "qa", interactive=True)
+    login = capsys.readouterr()
+    assert "vault for qa as developer, until 2030-01-0" in login.err
+    assert "token-1" not in login.out + login.err
+    assert run(registry, "status", "--json") == 0
+    shown = capsys.readouterr().out
+    assert "token-1" not in shown
+    rows = json.loads(shown)["credentials"]
+    # Nothing for local, which has no Vault.
+    assert [(r["environment"], r["role"], r["state"]) for r in rows] == [
+        ("qa", "readonly", "not_logged_in"),
+        ("qa", "developer", "valid"),
+    ]
+    assert rows[1]["expires_at"].startswith("2030-01-02")
+
+
+def test_status_exits_1_when_it_cannot_check(registry, fake, browser, capsys) -> None:
+    browser({"state": "right", "code": "c"})
+    run(registry, "login", "vault", "--env", "qa", interactive=True)
+    fake.status = 503
+    assert run(registry, "status") == 1
+    assert "qa  developer  error" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("tokens", "message"),
+    [
+        (["nope"], "unknown credential"),
+        (["vault"], "--env is required: local, qa"),
+        (["vault", "--env", "prod"], "--env can't be 'prod'"),
+        (["vault", "--env", "qa", "--role", "root"], "--role can't be 'root'"),
+        (["vault", "--env", "local"], "no vault in local"),
+        (["vault", "--env", "qa"], "not logged in"),
+    ],
+)
+def test_login_refuses(registry, tokens: list[str], message: str) -> None:
+    with pytest.raises(GerefaError, match=message):
+        run(registry, "login", *tokens)
