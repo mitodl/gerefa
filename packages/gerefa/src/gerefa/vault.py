@@ -148,7 +148,8 @@ def log_in(address: str, role: str) -> VaultToken:
     wait, then use its token.
     """
     path = cache_path(address, role)
-    with _lock(path.with_suffix(".lock")):
+    # Two, because the one ahead may itself be waiting for the browser.
+    with _lock(path.with_suffix(".lock"), turns=2):
         if found := cached_token(address, role):
             return found
         # Every login uses the same port, whichever Vault it is for.
@@ -163,7 +164,8 @@ def log_in(address: str, role: str) -> VaultToken:
 
 
 @contextlib.contextmanager
-def _lock(path: Path) -> Iterator[None]:
+def _lock(path: Path, turns: int = 1) -> Iterator[None]:
+    """Wait until no other process holds this, for at most this many logins."""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         handle = path.open("w")
@@ -171,7 +173,7 @@ def _lock(path: Path) -> Iterator[None]:
         msg = f"can't write to the token cache: {error}"
         raise GerefaError(msg) from error
     with handle:
-        deadline = time.monotonic() + LOGIN_TIMEOUT_SECONDS
+        deadline = time.monotonic() + turns * LOGIN_TIMEOUT_SECONDS
         waiting = False
         while True:
             try:
