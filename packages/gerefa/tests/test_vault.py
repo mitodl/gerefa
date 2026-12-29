@@ -128,8 +128,8 @@ def browser(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[int]]:
             seen.extend(visit(**query) for query in redirects)
 
         monkeypatch.setattr(
-            vault.webbrowser,
-            "open",
+            vault,
+            "_open_browser",
             lambda _url: threading.Thread(target=browse, daemon=True).start(),
         )
         return seen
@@ -297,26 +297,27 @@ def test_a_new_token_that_cannot_be_sent(fake, browser) -> None:
     assert "token-1" not in str(caught.value)
 
 
-def test_slow_clients_and_a_blocking_browser_do_not_hold_up_the_login(
+def test_slow_clients_do_not_hold_up_the_login(
     fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    done, closed = threading.Event(), threading.Event()
+    done = threading.Event()
 
-    def browse(_url: str) -> None:
-        # A text browser: it follows the redirect itself, and then stays open.
+    def browse() -> None:
         address = ("localhost", vault.CALLBACK_PORT)
         silent = [socket.create_connection(address) for _ in range(5)]
         visit(state="right", code="ours")
         done.wait(5)
-        closed.set()
         for connection in silent:
             connection.close()
 
-    monkeypatch.setattr(vault.webbrowser, "open", browse)
+    monkeypatch.setattr(
+        vault,
+        "_open_browser",
+        lambda _url: threading.Thread(target=browse, daemon=True).start(),
+    )
     monkeypatch.setattr(vault, "LOGIN_TIMEOUT_SECONDS", 3)
     try:
         assert vault.log_in(fake.address, "developer").token == "token-1"
-        assert not closed.is_set()
     finally:
         done.set()
 

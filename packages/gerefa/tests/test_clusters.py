@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import subprocess
 import sys
 import threading
 from collections.abc import Iterator
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from gerefa import vault, vault_aws
+from gerefa import cache, clusters, vault, vault_aws
 from gerefa.app import build_app
 from gerefa.catalog import load_catalog
 from gerefa.config import load_settings
@@ -185,6 +186,7 @@ def test_aws_credentials_are_cached_privately(fake, workspace: Path) -> None:
         "AWS_ACCESS_KEY_ID": "AK1",
         "AWS_SECRET_ACCESS_KEY": "SECRET",
         "AWS_SESSION_TOKEN": "SESSION",
+        "AWS_SECURITY_TOKEN": "SESSION",
     }
     assert "SECRET" not in repr(first)
     assert first.expires_at
@@ -348,7 +350,8 @@ def test_it_replaces_only_its_own_kubeconfig(fake, run, workspace: Path) -> None
     fake.log_in("developer")
     path = workspace / ".kube" / "demo.yaml"
     path.parent.mkdir()
-    path.write_text(json.dumps({"users": [user("a", OLD, "exec-credential")]}))
+    old = {"kind": "Config", "users": [user("a", OLD, "exec-credential")]}
+    path.write_text(json.dumps(old))
     run("cluster", "kubeconfig")
     run("cluster", "kubeconfig")
     config = written(workspace)
@@ -359,6 +362,62 @@ def test_it_replaces_only_its_own_kubeconfig(fake, run, workspace: Path) -> None
     with pytest.raises(GerefaError, match=r"didn't write \(mine\)"):
         run("cluster", "kubeconfig")
     assert path.read_text() == before
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "replicaCount: 1\n",
+        '{"kind": "Config", "contexts": [{"name": "a", "context": {"user": "b"}}]}',
+        '{"kind": "Config", "clusters": [{"name": "a"}]}',
+    ],
+)
+def test_it_never_replaces_another_file(fake, run, workspace: Path, text: str) -> None:
+    fake.log_in("developer")
+    path = workspace / "values.yaml"
+    path.write_text(text)
+    with pytest.raises(GerefaError, match="Choose another file"):
+        run("cluster", "kubeconfig", "--output", str(path))
+    assert path.read_text() == text
+
+
+def test_nobody_to_log_in_fails_without_waiting(
+    fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cache, "LOCK_TIMEOUT_SECONDS", 0)
+    path = vault_aws._path(fake.address, request(fake.address))
+    with cache.lock(path.with_suffix(".lock")), pytest.raises(NotLoggedInError):
+        vault_aws.VaultAwsProvider().get(request(fake.address))
+
+
+@pytest.mark.parametrize("may_prompt", [True, False])
+def test_a_program_gets_a_terminal_only_if_it_may_prompt(may_prompt: bool) -> None:
+    code = "import os; print(os.getsid(0) == os.getpid())"
+    alone = clusters._run([sys.executable, "-c", code], may_prompt=may_prompt)
+    assert alone.strip() == str(not may_prompt)
+
+
+def test_a_program_that_hangs_is_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(clusters, "RUN_TIMEOUT_SECONDS", 0.2)
+    with pytest.raises(GerefaError, match="took more than"):
+        clusters._run([sys.executable, "-c", "import time; time.sleep(9)"])
+
+
+def test_a_browser_cannot_touch_the_output(workspace: Path) -> None:
+    browser = workspace / "browser"
+    browser.write_text("#!/bin/sh\necho noise\necho noise >&2\nsleep 5\n")
+    browser.chmod(0o755)
+    code = "from gerefa import vault; vault._open_browser('http://x'); print('token')"
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        env=os.environ | {"BROWSER": str(browser)},
+        capture_output=True,
+        text=True,
+        # Less than the browser stays open.
+        timeout=4,
+        check=True,
+    )
+    assert (done.stdout, done.stderr) == ("token\n", "")
 
 
 def test_old_entries_are_removed_only_when_asked(

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from gerefa.registry import Clusters, Registry
 
 ADMIN = "admin"
 MAX_AWS_CALLS = 6
+RUN_TIMEOUT_SECONDS = 120
 API_VERSION = "client.authentication.k8s.io/v1beta1"
 
 
@@ -35,11 +37,28 @@ class Cluster:
     admin_role: str | None = None
 
 
-def _run(argv: list[str], environ: dict[str, str] | None = None) -> str:
+def _run(
+    argv: list[str], environ: dict[str, str] | None = None, *, may_prompt: bool = False
+) -> str:
+    """Run a program and return its output.
+
+    Unless it may prompt, it gets no terminal, because `aws` asks for an MFA code
+    there even when its input is closed.
+    """
     try:
         done = subprocess.run(
-            argv, env=environ, capture_output=True, text=True, check=False
+            argv,
+            env=environ,
+            stdin=None if may_prompt else subprocess.DEVNULL,
+            start_new_session=not may_prompt,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=RUN_TIMEOUT_SECONDS,
         )
+    except subprocess.TimeoutExpired as error:
+        msg = f"`{' '.join(argv[:3])}` took more than {RUN_TIMEOUT_SECONDS} seconds"
+        raise GerefaError(msg) from error
     except FileNotFoundError as error:
         msg = f"can't run {argv[0]}. Is it installed?"
         raise GerefaError(msg) from error
@@ -205,14 +224,30 @@ def _is_ours(user: dict[str, Any], spec: Clusters) -> bool:
 
 
 def _check_replaceable(path: Path, spec: Clusters) -> None:
-    """Refuse to overwrite a kubeconfig that also has someone else's entries."""
-    others = [
-        u["name"] for u in _read(path).get("users") or [] if not _is_ours(u, spec)
-    ]
+    """Refuse to overwrite anything but a kubeconfig that these commands wrote."""
+    text = path.read_text("utf-8") if path.exists() else ""
+    if not text.strip():
+        return
+    # kubectl reads any YAML file as an empty kubeconfig, so ask the file itself.
+    if not re.search(
+        r"""(?:^|[{,])\s*["']?kind["']?\s*:\s*["']?Config\b""", text, re.MULTILINE
+    ):
+        msg = f"{path} isn't a kubeconfig. Choose another file with --output"
+        raise UsageError(msg)
+    config = _read(path)
+    users = {u["name"] for u in config.get("users") or [] if _is_ours(u, spec)}
+    contexts = config.get("contexts") or []
+    ours = [c for c in contexts if c["context"].get("user") in users]
+    clusters = {c["context"].get("cluster") for c in ours}
+    others = {
+        *(u["name"] for u in config.get("users") or [] if u["name"] not in users),
+        *(c["name"] for c in contexts if c not in ours),
+        *(c["name"] for c in config.get("clusters") or [] if c["name"] not in clusters),
+    }
     if others:
         msg = (
-            f"{path} has entries this command didn't write ({', '.join(others)}). "
-            "Choose another file with --output"
+            f"{path} has entries this command didn't write "
+            f"({', '.join(sorted(others))}). Choose another file with --output"
         )
         raise UsageError(msg)
 
@@ -339,6 +374,7 @@ def add_commands(app: App, name: str, registry: Registry, interactive: bool) -> 
         :param admin_role: The IAM role to assume, for admin access.
         """
         role = check(role)
+        may_prompt = _may_prompt(interactive)
         asked = _eks(spec, "get-token", "--cluster-name", cluster_name)
         if role == ADMIN:
             if admin_role is None:
@@ -347,5 +383,5 @@ def add_commands(app: App, name: str, registry: Registry, interactive: bool) -> 
             environ = dict(os.environ)
             asked += ["--role-arn", admin_role]
         else:
-            environ = _environ(registry, spec, role, _may_prompt(interactive))
-        print(_run(asked, environ), end="")
+            environ = _environ(registry, spec, role, may_prompt)
+        print(_run(asked, environ, may_prompt=may_prompt), end="")

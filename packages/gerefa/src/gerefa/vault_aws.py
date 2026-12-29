@@ -45,10 +45,12 @@ class VaultAwsProvider:
         path = _path(address, request)
         if found := _cached(path):
             return _credential(found)
+        # Outside the lock, so that a program nobody can log in from fails now
+        # instead of waiting for a login somewhere else.
+        token = vault.get_token(address, request)
         with lock(path.with_suffix(".lock")):
             if found := _cached(path):
                 return _credential(found)
-            token = vault.get_token(address, request)
             found = _issue(address, token.token, request)
             write_private(path, found.model_dump_json())
         return _credential(found)
@@ -111,5 +113,7 @@ def _credential(found: _Cached) -> Credential:
         "AWS_ACCESS_KEY_ID": found.access_key,
         "AWS_SECRET_ACCESS_KEY": found.secret_key,
         "AWS_SESSION_TOKEN": found.security_token,
+        # The old name. `aws` prefers it, so one left in the environment would win.
+        "AWS_SECURITY_TOKEN": found.security_token,
     }
     return Credential(variables, found.expires_at)

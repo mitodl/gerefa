@@ -12,9 +12,9 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import threading
-import webbrowser
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -41,6 +41,7 @@ LOGIN_TIMEOUT_SECONDS = 180
 REQUEST_TIMEOUT_SECONDS = 10
 SHUTDOWN_POLL_SECONDS = 0.05
 FORBIDDEN = 403
+OPEN_BROWSER = "import sys, webbrowser; webbrowser.open(sys.argv[1])"
 # Printable, with no spaces: anything else can't go in a request header.
 TOKEN_PATTERN = r"^[!-~]+$"
 
@@ -375,6 +376,21 @@ def _listen(found: _Redirect) -> list[_CallbackServer]:
     return servers
 
 
+def _open_browser(url: str) -> None:
+    """Open a browser that can't touch this command's output.
+
+    Its own output would land in what this command prints for another program, and
+    a browser that stays open would keep a pipe from ending.
+    """
+    shown = sys.stderr if sys.stderr.isatty() else subprocess.DEVNULL
+    # A text browser doesn't return until it closes, so don't wait for it.
+    subprocess.Popen(
+        [sys.executable, "-I", "-c", OPEN_BROWSER, url],
+        stdout=shown,
+        stderr=shown,
+    )
+
+
 def _wait_for_code(url: str, state: str) -> str:
     found = _Redirect(state)
     servers = _listen(found)
@@ -384,8 +400,7 @@ def _wait_for_code(url: str, state: str) -> str:
         ).start()
     try:
         print(f"Log in with your browser. If it doesn't open:\n{url}", file=sys.stderr)
-        # A text browser doesn't return until it closes, so don't wait for it.
-        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+        _open_browser(url)
         if not found.arrived.wait(LOGIN_TIMEOUT_SECONDS):
             msg = f"nobody finished the login within {LOGIN_TIMEOUT_SECONDS} seconds"
             raise GerefaError(msg)
