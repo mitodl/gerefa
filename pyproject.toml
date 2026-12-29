@@ -28,3 +28,5 @@ src = ["packages/gerefa/src", "packages/ol-cli/src"]
 [tool.mypy]
 strict = true
 files = ["packages/gerefa/src", "packages/ol-cli/src"]
+# pyinfra runs these in its own environment, which has the types.
+exclude = ["/deploys/"]

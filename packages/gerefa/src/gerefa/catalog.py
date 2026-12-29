@@ -194,7 +194,9 @@ def load_catalog(registry: Registry, settings: Settings) -> Catalog:
         checkout = settings.checkout(repo)
         manifest = checkout / "pyproject.toml"
         if not manifest.is_file():
-            catalog.missing_repos.append(repo)
+            # Some repos are only listed so that setup can clone them.
+            if any(repo in group.repos for group in registry.groups.values()):
+                catalog.missing_repos.append(repo)
             continue
         try:
             tool = tomllib.loads(manifest.read_text("utf-8")).get("tool", {})

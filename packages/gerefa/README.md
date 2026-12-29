@@ -130,6 +130,38 @@ admin_role_prefix = "{cluster}-admin"
 - `--role admin` assumes each cluster's admin role with your own AWS identity, not with Vault's credentials. It is offered only if `admin_role_prefix` is set.
 - `replaces` names an older script by its path. `--remove-old` removes that script's entries from `~/.kube/config` and keeps a backup.
 
+### Setting up a machine
+
+With `[profiles]`, `<name> doctor --profile web` checks a machine, and `<name> setup --profile web` installs what is missing and clones the repos.
+
+```toml
+[machine]
+docker_memory_gb = 12
+
+[machine.docker_packages]
+debian = ["docker.io", "docker-buildx", "docker-compose"]
+
+[machine.tools]
+git = { package = "git" }
+kubectl = { version = "1.37.4", minimum = "1.28", version_args = ["version", "--client"] }
+aws = { version = "2.44.3", mise = "aws-cli" }
+
+[profiles.web]
+help = "Work on the web apps"
+tools = ["git", "kubectl"]
+repos = ["tools"]
+docker = true
+next_steps = ["Run ./start.sh in tools"]
+```
+
+- `doctor` installs nothing and never logs in. It exits `1` if it finds a problem. A warning, such as a login that has expired, doesn't count.
+- `setup` prints its plan and asks before it changes anything. `--yes` skips the question. A second run has nothing left to do.
+- It works on macOS (Apple silicon, with Homebrew), Debian, Ubuntu, Arch and what is based on them.
+- [mise](https://mise.jdx.dev) installs the tools that have a `version`. A `package` comes from the platform's own package manager, through [pyinfra](https://pyinfra.com), as mise does if it isn't there. On Debian and Ubuntu, mise comes from `extrepo`.
+- A tool that is already there and new enough is left alone. One that an earlier `setup` installed follows the `version` given here. mise's file is `~/.config/mise/conf.d/<name>.toml`, and a version in your own `config.toml` wins over it.
+- Docker is installed on Linux only. On a Mac or WSL, `setup` says which app to install.
+- Profiles can be combined by repeating `--profile`, or set in `profiles` in `~/.config/<name>/config.toml`.
+
 ## Extend it
 
 Both extension points are Python entry points, installed beside the distribution:

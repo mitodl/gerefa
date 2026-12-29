@@ -18,6 +18,9 @@ class Settings(Model):
     # Checkouts that don't sit directly under workspace_root.
     repos: dict[str, Path] = Field(default_factory=dict)
 
+    # What `doctor` checks and `setup` installs when no profile is given.
+    profiles: list[str] = Field(default_factory=list)
+
     @field_validator("workspace_root")
     @classmethod
     def _absolute(cls, value: Path) -> Path:
