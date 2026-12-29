@@ -47,6 +47,10 @@ class CredentialProvider(Protocol):
         """Return the credential, logging in only if `request.interactive`."""
         ...
 
+    def expiry(self, request: CredentialRequest) -> datetime | None:
+        """Return when the credential ends, without creating or logging in to one."""
+        ...
+
 
 class EnvironmentProvider:
     """Take a credential from variables that are already set, e.g. in a pipeline.
@@ -75,6 +79,10 @@ class EnvironmentProvider:
             msg = f"credential {request.name!r} needs these variables: {', '.join(missing)}"
             raise NotLoggedInError(msg)
         return Credential({t: os.environ[s] for t, s in names.items()})
+
+    def expiry(self, request: CredentialRequest) -> datetime | None:
+        """Check that the variables are set. Nothing says when they expire."""
+        return self.get(request).expires_at
 
 
 def load_provider(name: str) -> CredentialProvider:

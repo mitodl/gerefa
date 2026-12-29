@@ -17,6 +17,8 @@ type Scalar = str | int | bool
 type Endpoint = dict[str, Scalar]
 
 TARGET_ENVIRONMENT = "target"
+# A repo's command runs first, so it could otherwise stand in for one of these.
+CORE_COMMANDS = {"cluster", "commands", "login", "status"}
 
 
 class Model(BaseModel):
@@ -67,6 +69,22 @@ class CredentialSpec(Model):
         return self
 
 
+class Clusters(Model):
+    """The EKS clusters of one AWS account, and how to get access to them."""
+
+    # Gives AWS credentials. Its environment has to be a fixed one.
+    credential: str
+    region: str
+    kubeconfig: str
+    # The credential's role that can only read.
+    readonly_role: str
+    # The start of the IAM role name that has admin access, in which `{cluster}`
+    # stands for the cluster. Without it there is no admin access.
+    admin_role_prefix: str | None = None
+    # The path of the script whose kubeconfig entries these commands replace.
+    replaces: str | None = None
+
+
 class Registry(Model):
     """Everything the core needs to know about one organization."""
 
@@ -76,11 +94,17 @@ class Registry(Model):
     groups: dict[str, Group]
     services: dict[str, Service] = Field(default_factory=dict)
     credentials: dict[str, CredentialSpec] = Field(default_factory=dict)
+    clusters: Clusters | None = None
 
     @model_validator(mode="after")
     def _references_exist(self) -> Self:
         if TARGET_ENVIRONMENT in self.environments:
             msg = f"{TARGET_ENVIRONMENT!r} is reserved and can't name an environment"
+            raise ValueError(msg)
+        if taken := CORE_COMMANDS & set(self.groups):
+            msg = (
+                f"these commands belong to gerefa and can't be groups: {sorted(taken)}"
+            )
             raise ValueError(msg)
         for name, group in self.groups.items():
             if unknown := set(group.repos) - set(self.repos):
@@ -94,7 +118,20 @@ class Registry(Model):
             if credential.environment not in {TARGET_ENVIRONMENT, *self.environments}:
                 msg = f"credential {name!r} names unknown environment {credential.environment!r}"
                 raise ValueError(msg)
+        self._check_clusters()
         return self
+
+    def _check_clusters(self) -> None:
+        if self.clusters is None:
+            return
+        name = self.clusters.credential
+        credential = self.credentials.get(name)
+        if credential is None or credential.environment == TARGET_ENVIRONMENT:
+            msg = f"clusters need a credential with a fixed environment, not {name!r}"
+            raise ValueError(msg)
+        if self.clusters.readonly_role not in credential.roles:
+            msg = f"readonly_role {self.clusters.readonly_role!r} is not in {name}'s roles"
+            raise ValueError(msg)
 
     def endpoints(self, environment: str) -> dict[str, Endpoint]:
         """Return the services that have an instance in this environment."""

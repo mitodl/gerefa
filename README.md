@@ -11,7 +11,7 @@ A gerefa (reeve) carried out the business of the witan, the Old English king's c
 
 ## Status
 
-Early. Running repo commands and logging in to Vault work. Machine setup and local stacks aren't here yet, and nothing is on PyPI.
+Early. Running repo commands, logging in to Vault and reaching EKS clusters work. Machine setup and local stacks aren't here yet, and nothing is on PyPI.
 
 ## Try it
 
