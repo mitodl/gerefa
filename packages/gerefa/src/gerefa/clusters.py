@@ -17,6 +17,7 @@ from cyclopts import App, Parameter
 
 from gerefa.cache import write_private
 from gerefa.credentials import CredentialRequest, load_provider
+from gerefa.dispatch import choose
 from gerefa.errors import GerefaError, UsageError
 from gerefa.registry import Clusters, Registry
 
@@ -310,13 +311,6 @@ def add_commands(app: App, name: str, registry: Registry, interactive: bool) -> 
     cluster = App(name="cluster", help="Reach Kubernetes clusters.")
     app.command(cluster)
 
-    def check(role: str | None) -> str:
-        role = role or credential.default_role
-        if role not in roles:
-            msg = f"--role can't be {role!r}. Choose from: {', '.join(roles)}"
-            raise UsageError(msg)
-        return role
-
     @cluster.command(name="kubeconfig")
     def kubeconfig(
         *,
@@ -335,7 +329,7 @@ def add_commands(app: App, name: str, registry: Registry, interactive: bool) -> 
         :param remove_old: Remove entries that use the old login from kubectl's own
             config file. A backup is kept beside it.
         """
-        role = check(role)
+        role = choose("--role", role or credential.default_role, roles)
         path = (output or Path(spec.kubeconfig)).expanduser()
         default = Path.home() / ".kube" / "config"
         _check_replaceable(path, spec)
@@ -385,7 +379,7 @@ def add_commands(app: App, name: str, registry: Registry, interactive: bool) -> 
         :param role: The access to have.
         :param admin_role: The IAM role to assume, for admin access.
         """
-        role = check(role)
+        role = choose("--role", role or credential.default_role, roles)
         may_prompt = _may_prompt(interactive)
         asked = _eks(spec, "get-token", "--cluster-name", cluster_name)
         if role == ADMIN:

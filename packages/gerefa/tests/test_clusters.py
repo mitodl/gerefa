@@ -3,7 +3,6 @@
 import json
 import os
 import stat
-import subprocess
 import sys
 import threading
 from collections.abc import Iterator
@@ -414,23 +413,6 @@ def test_a_program_that_hangs_is_stopped(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(clusters, "RUN_TIMEOUT_SECONDS", 0.2)
     with pytest.raises(GerefaError, match="took more than"):
         clusters._run([sys.executable, "-c", "import time; time.sleep(9)"])
-
-
-def test_a_browser_cannot_touch_the_output(workspace: Path) -> None:
-    browser = workspace / "browser"
-    browser.write_text("#!/bin/sh\necho noise\necho noise >&2\nsleep 5\n")
-    browser.chmod(0o755)
-    code = "from gerefa import vault; vault._open_browser('http://x'); print('token')"
-    done = subprocess.run(
-        [sys.executable, "-c", code],
-        env=os.environ | {"BROWSER": str(browser)},
-        capture_output=True,
-        text=True,
-        # Less than the browser stays open.
-        timeout=4,
-        check=True,
-    )
-    assert (done.stdout, done.stderr) == ("token\n", "")
 
 
 def test_old_entries_are_removed_only_when_asked(

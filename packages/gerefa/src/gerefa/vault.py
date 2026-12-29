@@ -106,6 +106,9 @@ def address_of(request: CredentialRequest) -> str:
     if endpoint is None:
         msg = f"there is no {service} in {request.environment}"
         raise UnavailableError(msg)
+    if "url" not in endpoint:
+        msg = f"{service} in {request.environment} has no `url` in the registry"
+        raise GerefaError(msg)
     return str(endpoint["url"]).rstrip("/")
 
 
@@ -130,9 +133,7 @@ def get_token(address: str, request: CredentialRequest) -> VaultToken:
 
 def cache_path(address: str, role: str) -> Path:
     """Return the file that holds the token for one Vault and role."""
-    folder = os.environ.get("VAULT_TOKEN_CACHE_DIR")
-    if not folder:
-        folder = str(cache_folder("vault"))
+    folder = os.environ.get("VAULT_TOKEN_CACHE_DIR") or str(cache_folder("vault"))
     name = f"{address}_{role}".replace("/", "_").replace(":", "_")
     return Path(folder) / f"{name}.json"
 
@@ -181,7 +182,9 @@ def log_in(address: str, role: str) -> VaultToken:
     with lock(path.with_suffix(".lock")):
         if found := cached_token(address, role):
             return found
-        token = _browser_login(address, role)
+        # Every login uses the same port, whichever Vault it is for.
+        with lock(cache_folder("gerefa") / "browser-login.lock"):
+            token = _browser_login(address, role)
         found = _look_up(address, token)
         if found is None:
             msg = f"{address} rejected the token it issued"
