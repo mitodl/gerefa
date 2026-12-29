@@ -284,8 +284,9 @@ def remove_replaced(path: Path, spec: Clusters) -> tuple[list[str], Path | None]
     in_use = {c["context"].get("cluster") for c in contexts if c not in old}
     clusters = {c["context"].get("cluster") for c in old} - in_use
     backup = path.with_name(f"{path.name}.bak-{datetime.now(UTC):%Y%m%dT%H%M%S}")
-    # copy2 keeps the mode. The file can hold another cluster's private key.
-    shutil.copy2(path, backup)
+    # Private before it has content, which can include another cluster's key.
+    backup.touch(mode=0o600, exist_ok=False)
+    shutil.copyfile(path, backup)
     config["users"] = [u for u in config["users"] if u["name"] not in users]
     config["contexts"] = [c for c in contexts if c not in old]
     config["clusters"] = [
@@ -339,6 +340,11 @@ def add_commands(app: App, name: str, registry: Registry, interactive: bool) -> 
         role = choose("--role", role or credential.default_role, roles)
         path = (output or Path(spec.kubeconfig)).expanduser()
         default = Path.home() / ".kube" / "config"
+        # A Mac can spell one file in several ways, so compare the files themselves.
+        same = path.exists() and default.exists() and path.samefile(default)
+        if remove_old and same:
+            msg = f"--remove-old changes {default}, so --output has to be another file"
+            raise UsageError(msg)
         _check_replaceable(path, spec)
         lowest = spec.readonly_role
         # Finding clusters only reads, and no AWS credentials are issued for admin.
@@ -357,6 +363,8 @@ def add_commands(app: App, name: str, registry: Registry, interactive: bool) -> 
             current=current_context,
         )
         path.parent.mkdir(parents=True, exist_ok=True)
+        # Something else may have written to it during the login.
+        _check_replaceable(path, spec)
         write_private(path.resolve(), json.dumps(config, indent=2) + "\n")
         print(f"{name}: wrote {len(clusters)} clusters to {path}", file=sys.stderr)
         for entry in config["contexts"]:

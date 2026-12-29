@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import stat
 import sys
 import threading
@@ -17,7 +18,7 @@ from gerefa.app import build_app
 from gerefa.catalog import load_catalog
 from gerefa.config import load_settings
 from gerefa.credentials import CredentialRequest
-from gerefa.errors import GerefaError, NotLoggedInError
+from gerefa.errors import GerefaError, NotLoggedInError, UsageError
 from gerefa.registry import load_registry
 
 OLD = "/home/me/repo/scripts/old.py"
@@ -448,6 +449,63 @@ def test_old_entries_are_removed_only_when_asked(
     (backup,) = default.parent.glob("config.bak-*")
     assert backup.read_text() == text
     assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+
+
+def test_a_backup_is_private_before_it_has_content(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, fake
+) -> None:
+    config = workspace / "config"
+    config.write_text(json.dumps({"users": [user("old", OLD)]}))
+    config.chmod(0o644)
+    modes = []
+    copy = shutil.copyfile
+
+    def copyfile(source: Path, target: Path) -> None:
+        modes.append(stat.S_IMODE(target.stat().st_mode))
+        copy(source, target)
+
+    monkeypatch.setattr(shutil, "copyfile", copyfile)
+    spec = load_registry(workspace / "registry.toml").clusters
+    _, backup = clusters.remove_replaced(config, spec)
+    assert modes == [0o600]
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+
+
+def test_old_entries_are_not_replaced_before_their_backup(
+    fake, run, workspace: Path
+) -> None:
+    fake.log_in("developer")
+    default = workspace / ".kube" / "config"
+    default.parent.mkdir(exist_ok=True)
+    text = json.dumps({"kind": "Config", "users": [user("old", OLD)]})
+    default.write_text(text)
+    link = workspace / "link"
+    link.symlink_to(default)
+    # Stands in for another spelling on a filesystem that ignores case.
+    other_name = workspace / "other-name"
+    other_name.hardlink_to(default)
+    for output in (default, link, other_name):
+        with pytest.raises(UsageError, match="--output has to be another file"):
+            run("cluster", "kubeconfig", "--remove-old", "--output", str(output))
+    assert default.read_text() == text
+
+
+def test_entries_added_during_the_login_are_kept(
+    fake, run, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake.log_in("developer")
+    path = workspace / "new.yaml"
+    text = json.dumps({"kind": "Config", "users": [user("mine", "other")]})
+    find = clusters.find_clusters
+
+    def find_clusters(*args, **kwargs):
+        path.write_text(text)
+        return find(*args, **kwargs)
+
+    monkeypatch.setattr(clusters, "find_clusters", find_clusters)
+    with pytest.raises(UsageError, match="didn't write"):
+        run("cluster", "kubeconfig", "--output", str(path))
+    assert path.read_text() == text
 
 
 @pytest.mark.parametrize(
