@@ -74,7 +74,8 @@ def _take_options(
     return found, rest
 
 
-def _choose(option: str, value: str | None, allowed: list[str]) -> str:
+def choose(option: str, value: str | None, allowed: list[str]) -> str:
+    """Return the value of an option that takes one of a few choices."""
     choices = ", ".join(allowed)
     if value is None:
         msg = f"{option} is required: {choices}"
@@ -90,19 +91,19 @@ def _environments(command: Command, options: dict[str, str]) -> dict[str, str]:
     rule = command.spec.env
     if rule.mode == "single":
         chosen = {
-            "target": _choose("--env", options.get("--env", rule.default), rule.allowed)
+            "target": choose("--env", options.get("--env", rule.default), rule.allowed)
         }
         if rule.data_allowed:
             data = options.get("--data-env", rule.data_default)
-            chosen["data"] = _choose("--data-env", data, rule.data_allowed)
+            chosen["data"] = choose("--data-env", data, rule.data_allowed)
         return chosen
     if "--env" in options:
         msg = f"`{command.name}` doesn't take --env"
         raise UsageError(msg)
     if rule.mode == "pair":
         chosen = {
-            "from": _choose("--from", options.get("--from"), rule.allowed),
-            "to": _choose("--to", options.get("--to"), rule.allowed),
+            "from": choose("--from", options.get("--from"), rule.allowed),
+            "to": choose("--to", options.get("--to"), rule.allowed),
         }
         if chosen["from"] == chosen["to"]:
             msg = "--from and --to must be different environments"

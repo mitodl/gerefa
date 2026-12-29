@@ -11,6 +11,7 @@ from cyclopts import App, Parameter
 from pydantic import BaseModel
 
 from gerefa.credentials import CredentialRequest, load_provider
+from gerefa.dispatch import choose
 from gerefa.errors import GerefaError, NotLoggedInError, UnavailableError, UsageError
 from gerefa.registry import TARGET_ENVIRONMENT, Registry
 
@@ -39,17 +40,6 @@ def _request(
     )
 
 
-def _one_of(what: str, value: str | None, allowed: list[str]) -> str:
-    choices = ", ".join(allowed)
-    if value is None:
-        msg = f"{what} is required: {choices}"
-        raise UsageError(msg)
-    if value not in allowed:
-        msg = f"{what} can't be {value!r}. Choose from: {choices}"
-        raise UsageError(msg)
-    return value
-
-
 def _sources(registry: Registry, name: str) -> list[str]:
     """Return the environments a credential can come from."""
     source = registry.credentials[name].environment
@@ -59,7 +49,6 @@ def _sources(registry: Registry, name: str) -> list[str]:
 def statuses(registry: Registry) -> Iterator[CredentialStatus]:
     """Check every credential, without logging in to anything."""
     for name, spec in registry.credentials.items():
-        provider = load_provider(spec.provider)
         for environment in _sources(registry, name):
             for role in spec.roles:
                 row = partial(
@@ -69,14 +58,14 @@ def statuses(registry: Registry) -> Iterator[CredentialStatus]:
                     role=role,
                 )
                 try:
-                    credential = provider.get(
+                    credential = load_provider(spec.provider).get(
                         _request(registry, name, environment, role, interactive=False)
                     )
                 except UnavailableError:
                     continue
                 except NotLoggedInError as error:
                     yield row(state="not_logged_in", message=str(error))
-                except GerefaError as error:
+                except (GerefaError, ImportError) as error:
                     yield row(state="error", message=str(error))
                 else:
                     yield row(state="valid", expires_at=credential.expires_at)
@@ -112,8 +101,8 @@ def add_commands(app: App, name: str, registry: Registry, interactive: bool) -> 
         sources = _sources(registry, credential)
         if env is None and len(sources) == 1:
             env = sources[0]
-        env = _one_of("--env", env, sources)
-        role = _one_of("--role", role or spec.default_role, spec.roles)
+        env = choose("--env", env, sources)
+        role = choose("--role", role or spec.default_role, spec.roles)
         provider = load_provider(spec.provider)
         try:
             found = provider.get(_request(registry, credential, env, role, interactive))

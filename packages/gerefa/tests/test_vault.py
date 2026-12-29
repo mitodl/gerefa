@@ -1,11 +1,15 @@
 """Vault login against a fake Vault and a fake browser, over real sockets."""
 
 import json
+import os
 import socket
 import stat
+import subprocess
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
@@ -95,6 +99,7 @@ class FakeVault:
 @pytest.fixture
 def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeVault]:
     monkeypatch.setenv("VAULT_TOKEN_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
     with socket.socket() as probe:
         probe.bind(("localhost", 0))
         monkeypatch.setattr(vault, "CALLBACK_PORT", probe.getsockname()[1])
@@ -128,8 +133,8 @@ def browser(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[int]]:
             seen.extend(visit(**query) for query in redirects)
 
         monkeypatch.setattr(
-            vault.webbrowser,
-            "open",
+            vault,
+            "_open_browser",
             lambda _url: threading.Thread(target=browse, daemon=True).start(),
         )
         return seen
@@ -167,6 +172,7 @@ def test_login_binds_the_code_to_this_process(fake, browser) -> None:
     browser({"state": "right", "code": "c"})
     vault.log_in(fake.address, "developer")
     (sent,), (used,) = fake.requested, fake.logins
+    assert sent["redirect_uri"] == "http://localhost:8250/oidc/callback"
     assert used["client_nonce"] == sent["client_nonce"]
     assert len(sent["client_nonce"]) > 30
 
@@ -297,26 +303,44 @@ def test_a_new_token_that_cannot_be_sent(fake, browser) -> None:
     assert "token-1" not in str(caught.value)
 
 
-def test_slow_clients_and_a_blocking_browser_do_not_hold_up_the_login(
+def test_a_browser_cannot_touch_the_output(tmp_path: Path) -> None:
+    browser = tmp_path / "browser"
+    browser.write_text("#!/bin/sh\necho noise\necho noise >&2\nsleep 5\n")
+    browser.chmod(0o755)
+    code = "from gerefa import vault; vault._open_browser('http://x'); print('token')"
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        env=os.environ | {"BROWSER": str(browser)},
+        capture_output=True,
+        text=True,
+        # Less than the browser stays open.
+        timeout=4,
+        check=True,
+    )
+    assert (done.stdout, done.stderr) == ("token\n", "")
+
+
+def test_slow_clients_do_not_hold_up_the_login(
     fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    done, closed = threading.Event(), threading.Event()
+    done = threading.Event()
 
-    def browse(_url: str) -> None:
-        # A text browser: it follows the redirect itself, and then stays open.
+    def browse() -> None:
         address = ("localhost", vault.CALLBACK_PORT)
         silent = [socket.create_connection(address) for _ in range(5)]
         visit(state="right", code="ours")
         done.wait(5)
-        closed.set()
         for connection in silent:
             connection.close()
 
-    monkeypatch.setattr(vault.webbrowser, "open", browse)
+    monkeypatch.setattr(
+        vault,
+        "_open_browser",
+        lambda _url: threading.Thread(target=browse, daemon=True).start(),
+    )
     monkeypatch.setattr(vault, "LOGIN_TIMEOUT_SECONDS", 3)
     try:
         assert vault.log_in(fake.address, "developer").token == "token-1"
-        assert not closed.is_set()
     finally:
         done.set()
 
@@ -337,6 +361,23 @@ def test_login_refuses_when_someone_else_listens(
         other.listen()
         with pytest.raises(GerefaError, match="can't listen on port"):
             vault.log_in(fake.address, "developer")
+
+
+def test_logins_to_two_vaults_take_turns(fake, browser) -> None:
+    browser({"state": "right", "code": "c"})
+    with ThreadPoolExecutor() as pool:
+        found = list(
+            pool.map(partial(vault.log_in, fake.address), ["readonly", "developer"])
+        )
+    assert {f.token for f in found} == {"token-1", "token-2"}
+
+
+def test_a_vault_without_an_address(fake) -> None:
+    wrong = CredentialRequest(
+        "vault", "qa", "developer", interactive=True, services={"vault": {"host": "x"}}
+    )
+    with pytest.raises(GerefaError, match="vault in qa has no `url`"):
+        vault.VaultProvider().get(wrong)
 
 
 def test_a_login_that_waits_says_so(
@@ -414,6 +455,25 @@ def test_login_then_status(registry, browser, capsys) -> None:
         ("qa", "developer", "valid"),
     ]
     assert rows[1]["expires_at"].startswith("2030-01-02")
+
+
+def test_a_broken_provider_does_not_hide_the_others(
+    registry, workspace: Path, capsys
+) -> None:
+    path = workspace / "vault.toml"
+    broken = """[credentials.broken]
+provider = "not-installed"
+environment = "qa"
+roles = ["only"]
+default_role = "only"
+"""
+    path.write_text(
+        path.read_text().replace("[credentials.vault]", broken + "[credentials.vault]")
+    )
+    assert run(load_registry(path), "status") == 1
+    shown = capsys.readouterr().out
+    assert "broken  qa  only  error: credential provider 'not-installed'" in shown
+    assert "vault  qa  developer  not logged in" in shown
 
 
 def test_status_exits_1_when_it_cannot_check(registry, fake, browser, capsys) -> None:

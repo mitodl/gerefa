@@ -13,11 +13,11 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
 import time
-import webbrowser
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -44,6 +44,7 @@ REQUEST_TIMEOUT_SECONDS = 10
 LOCK_POLL_SECONDS = 0.2
 SHUTDOWN_POLL_SECONDS = 0.05
 FORBIDDEN = 403
+OPEN_BROWSER = "import sys, webbrowser; webbrowser.open(sys.argv[1])"
 # Printable, with no spaces: anything else can't go in a request header.
 TOKEN_PATTERN = r"^[!-~]+$"
 
@@ -96,6 +97,9 @@ class VaultProvider:
         if endpoint is None:
             msg = f"there is no {service} in {request.environment}"
             raise UnavailableError(msg)
+        if "url" not in endpoint:
+            msg = f"{service} in {request.environment} has no `url` in the registry"
+            raise GerefaError(msg)
         address = str(endpoint["url"]).rstrip("/")
         found = cached_token(address, request.role)
         if found is None:
@@ -111,12 +115,14 @@ class VaultProvider:
         return Credential(variables, found.expires_at)
 
 
+def _cache_folder(name: str) -> Path:
+    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(base) / name
+
+
 def cache_path(address: str, role: str) -> Path:
     """Return the file that holds the token for one Vault and role."""
-    folder = os.environ.get("VAULT_TOKEN_CACHE_DIR")
-    if not folder:
-        base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-        folder = str(Path(base) / "vault")
+    folder = os.environ.get("VAULT_TOKEN_CACHE_DIR") or str(_cache_folder("vault"))
     name = f"{address}_{role}".replace("/", "_").replace(":", "_")
     return Path(folder) / f"{name}.json"
 
@@ -145,7 +151,9 @@ def log_in(address: str, role: str) -> VaultToken:
     with _lock(path.with_suffix(".lock")):
         if found := cached_token(address, role):
             return found
-        token = _browser_login(address, role)
+        # Every login uses the same port, whichever Vault it is for.
+        with _lock(_cache_folder("gerefa") / "browser-login.lock"):
+            token = _browser_login(address, role)
         found = _look_up(address, token)
         if found is None:
             msg = f"{address} rejected the token it issued"
@@ -379,6 +387,21 @@ def _listen(found: _Redirect) -> list[_CallbackServer]:
     return servers
 
 
+def _open_browser(url: str) -> None:
+    """Open a browser that can't touch this command's output.
+
+    Its own output would land in what this command prints for another program, and
+    a browser that stays open would keep a pipe from ending.
+    """
+    shown = sys.stderr if sys.stderr.isatty() else subprocess.DEVNULL
+    # A text browser doesn't return until it closes, so don't wait for it.
+    subprocess.Popen(
+        [sys.executable, "-I", "-c", OPEN_BROWSER, url],
+        stdout=shown,
+        stderr=shown,
+    )
+
+
 def _wait_for_code(url: str, state: str) -> str:
     found = _Redirect(state)
     servers = _listen(found)
@@ -388,8 +411,7 @@ def _wait_for_code(url: str, state: str) -> str:
         ).start()
     try:
         print(f"Log in with your browser. If it doesn't open:\n{url}", file=sys.stderr)
-        # A text browser doesn't return until it closes, so don't wait for it.
-        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+        _open_browser(url)
         if not found.arrived.wait(LOGIN_TIMEOUT_SECONDS):
             msg = f"nobody finished the login within {LOGIN_TIMEOUT_SECONDS} seconds"
             raise GerefaError(msg)
