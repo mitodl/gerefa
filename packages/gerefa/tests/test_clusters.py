@@ -368,6 +368,7 @@ def test_it_replaces_only_its_own_kubeconfig(fake, run, workspace: Path) -> None
     "text",
     [
         "replicaCount: 1\n",
+        "app:\n  kind: Config\n",
         '{"kind": "Config", "contexts": [{"name": "a", "context": {"user": "b"}}]}',
         '{"kind": "Config", "clusters": [{"name": "a"}]}',
     ],
@@ -379,6 +380,18 @@ def test_it_never_replaces_another_file(fake, run, workspace: Path, text: str) -
     with pytest.raises(GerefaError, match="Choose another file"):
         run("cluster", "kubeconfig", "--output", str(path))
     assert path.read_text() == text
+
+
+def test_a_folder_is_not_a_kubeconfig(fake, run, workspace: Path) -> None:
+    with pytest.raises(GerefaError, match="isn't a kubeconfig"):
+        run("cluster", "kubeconfig", "--output", str(workspace))
+
+
+@pytest.mark.parametrize(
+    "kind", ["kind: Config", 'kind: "Config"', '{"kind":"Config"}']
+)
+def test_kubeconfigs_are_recognized(kind: str) -> None:
+    assert clusters._says_kubeconfig(f"{kind}\n")
 
 
 def test_nobody_to_log_in_fails_without_waiting(

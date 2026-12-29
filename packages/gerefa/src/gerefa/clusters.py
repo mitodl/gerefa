@@ -38,7 +38,7 @@ class Cluster:
 
 
 def _run(
-    argv: list[str], environ: dict[str, str] | None = None, *, may_prompt: bool = False
+    argv: list[str], environ: dict[str, str] | None = None, *, may_prompt: bool = True
 ) -> str:
     """Run a program and return its output.
 
@@ -223,15 +223,27 @@ def _is_ours(user: dict[str, Any], spec: Clusters) -> bool:
     return _arguments(user)[:2] == ["cluster", "token"] or _is_replaced(user, spec)
 
 
+def _says_kubeconfig(text: str) -> bool:
+    """Whether a file calls itself one. kubectl reads any YAML as an empty one."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return bool(re.search(r"""^kind:\s*["']?Config["']?\s*$""", text, re.MULTILINE))
+    return isinstance(data, dict) and data.get("kind") == "Config"
+
+
 def _check_replaceable(path: Path, spec: Clusters) -> None:
     """Refuse to overwrite anything but a kubeconfig that these commands wrote."""
-    text = path.read_text("utf-8") if path.exists() else ""
+    try:
+        text = path.read_text("utf-8")
+    except FileNotFoundError:
+        return
+    except (OSError, UnicodeDecodeError) as error:
+        msg = f"{path} isn't a kubeconfig: {error}. Choose another file with --output"
+        raise UsageError(msg) from error
     if not text.strip():
         return
-    # kubectl reads any YAML file as an empty kubeconfig, so ask the file itself.
-    if not re.search(
-        r"""(?:^|[{,])\s*["']?kind["']?\s*:\s*["']?Config\b""", text, re.MULTILINE
-    ):
+    if not _says_kubeconfig(text):
         msg = f"{path} isn't a kubeconfig. Choose another file with --output"
         raise UsageError(msg)
     config = _read(path)
