@@ -22,8 +22,8 @@ def cache_folder(name: str) -> Path:
 
 
 @contextlib.contextmanager
-def lock(path: Path) -> Iterator[None]:
-    """Wait for other processes that are getting the same credential."""
+def lock(path: Path, turns: int = 1) -> Iterator[None]:
+    """Wait until no other process holds this, for at most this many logins."""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         handle = path.open("w")
@@ -31,7 +31,7 @@ def lock(path: Path) -> Iterator[None]:
         msg = f"can't write to the credential cache: {error}"
         raise GerefaError(msg) from error
     with handle:
-        deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
+        deadline = time.monotonic() + turns * LOCK_TIMEOUT_SECONDS
         waiting = False
         while True:
             try:

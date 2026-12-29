@@ -94,5 +94,9 @@ def load_provider(name: str) -> CredentialProvider:
     if len(found) > 1:
         msg = f"more than one installed package provides {name!r} credentials"
         raise GerefaError(msg)
-    provider: CredentialProvider = found[0].load()()
+    try:
+        provider: CredentialProvider = found[0].load()()
+    except (ImportError, AttributeError) as error:
+        msg = f"credential provider {name!r} can't be loaded: {error}"
+        raise GerefaError(msg) from error
     return provider

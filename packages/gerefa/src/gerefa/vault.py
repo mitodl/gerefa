@@ -179,7 +179,8 @@ def log_in(address: str, role: str) -> VaultToken:
     wait, then use its token.
     """
     path = cache_path(address, role)
-    with lock(path.with_suffix(".lock")):
+    # Two, because the one ahead may itself be waiting for the browser.
+    with lock(path.with_suffix(".lock"), turns=2):
         if found := cached_token(address, role):
             return found
         # Every login uses the same port, whichever Vault it is for.

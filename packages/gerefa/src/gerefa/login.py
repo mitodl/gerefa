@@ -65,7 +65,7 @@ def statuses(registry: Registry) -> Iterator[CredentialStatus]:
                     continue
                 except NotLoggedInError as error:
                     yield row(state="not_logged_in", message=str(error))
-                except (GerefaError, ImportError) as error:
+                except GerefaError as error:
                     yield row(state="error", message=str(error))
                 else:
                     yield row(state="valid", expires_at=expires_at)

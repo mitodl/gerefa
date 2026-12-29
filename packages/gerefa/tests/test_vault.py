@@ -7,10 +7,12 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.metadata import EntryPoint
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -18,7 +20,7 @@ from urllib.request import urlopen
 
 import pytest
 
-from gerefa import cache, vault
+from gerefa import cache, credentials, vault
 from gerefa.app import build_app
 from gerefa.catalog import load_catalog
 from gerefa.config import load_settings
@@ -380,6 +382,24 @@ def test_a_vault_without_an_address(fake) -> None:
         vault.VaultProvider().get(wrong)
 
 
+def test_a_login_waits_out_the_one_ahead_and_its_wait(
+    fake, browser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser({"state": "right", "code": "c"})
+    monkeypatch.setattr(cache, "LOCK_TIMEOUT_SECONDS", 1)
+    path = vault.cache_path(fake.address, "developer").with_suffix(".lock")
+    held = threading.Event()
+
+    def hold() -> None:
+        with cache.lock(path):
+            held.set()
+            time.sleep(1.4)
+
+    threading.Thread(target=hold, daemon=True).start()
+    assert held.wait(1)
+    assert vault.log_in(fake.address, "developer").token == "token-1"
+
+
 def test_a_login_that_waits_says_so(
     fake, browser, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
@@ -474,6 +494,16 @@ default_role = "only"
     shown = capsys.readouterr().out
     assert "broken  qa  only  error: credential provider 'not-installed'" in shown
     assert "vault  qa  developer  not logged in" in shown
+
+
+@pytest.mark.parametrize("target", ["gerefa.vault:Nope", "gerefa.nope:Nope"])
+def test_a_provider_that_cannot_be_loaded(
+    monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    entry = EntryPoint("bad", target, credentials.PROVIDER_GROUP)
+    monkeypatch.setattr(credentials, "entry_points", lambda **_: [entry])
+    with pytest.raises(GerefaError, match="'bad' can't be loaded"):
+        credentials.load_provider("bad")
 
 
 def test_status_exits_1_when_it_cannot_check(registry, fake, browser, capsys) -> None:
