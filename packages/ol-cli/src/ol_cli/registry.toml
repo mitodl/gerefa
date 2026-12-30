@@ -32,6 +32,12 @@ ci = { url = "https://vault-ci.odl.mit.edu" }
 qa = { url = "https://vault-qa.odl.mit.edu" }
 production = { url = "https://vault-production.odl.mit.edu" }
 
+# The OIDC roles every Vault defines. Tokens last eight hours, or a month for admin.
+[credentials.vault]
+provider = "vault"
+roles = ["readonly", "developer", "admin"]
+default_role = "developer"
+
 [services.keycloak.environments]
 ci = { url = "https://sso-ci.ol.mit.edu" }
 qa = { url = "https://sso-qa.ol.mit.edu" }

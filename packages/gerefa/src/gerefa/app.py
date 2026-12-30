@@ -14,7 +14,8 @@ from cyclopts import App, CycloptsError, Parameter
 from gerefa.catalog import Catalog, load_catalog
 from gerefa.config import Settings, load_settings
 from gerefa.dispatch import execute, prepare
-from gerefa.errors import GerefaError
+from gerefa.errors import GerefaError, NotLoggedInError
+from gerefa.login import add_commands
 from gerefa.registry import Registry, load_registry
 
 EXTENSION_GROUP = "gerefa.extensions"
@@ -50,7 +51,12 @@ def catalog_data(catalog: Catalog) -> dict[str, object]:
 
 
 def build_app(
-    name: str, registry: Registry, settings: Settings, catalog: Catalog
+    name: str,
+    registry: Registry,
+    settings: Settings,
+    catalog: Catalog,
+    *,
+    interactive: bool = False,
 ) -> App:
     """Build the help tree and the core's own commands.
 
@@ -99,6 +105,8 @@ def build_app(
             )
         return 1 if catalog.problems else 0
 
+    add_commands(app, name, registry, interactive)
+
     for extension in entry_points(group=EXTENSION_GROUP):
         if extension.name in app:
             msg = f"extension {extension.value!r} can't replace the {extension.name!r} command"
@@ -115,12 +123,12 @@ def main(distribution: Distribution, tokens: list[str]) -> int:
         registry = load_registry(distribution.registry)
         settings = load_settings(name, registry, distribution.workspace_variables)
         catalog = load_catalog(registry, settings)
+        interactive = sys.stdin.isatty() and not os.environ.get("CI")
         if found := catalog.match(tokens):
             command, rest = found
             environ = dict(os.environ)
             for variable in distribution.workspace_variables:
                 environ[variable] = str(settings.workspace_root)
-            interactive = sys.stdin.isatty() and not os.environ.get("CI")
             execute(
                 prepare(
                     command,
@@ -132,15 +140,18 @@ def main(distribution: Distribution, tokens: list[str]) -> int:
                 ),
                 name,
             )
-        result = build_app(name, registry, settings, catalog)(
-            tokens, exit_on_error=False
-        )
+        app = build_app(name, registry, settings, catalog, interactive=interactive)
+        result = app(tokens, exit_on_error=False)
         return result if isinstance(result, int) else 0
     except CycloptsError:
         # cyclopts has already printed the message.
         return USAGE_ERROR
     except ImportError as error:
         print(f"{name}: an extension can't be loaded: {error}", file=sys.stderr)
+        return USAGE_ERROR
+    except NotLoggedInError as error:
+        hint = f". Run `{name} {error.login}`" if error.login else ""
+        print(f"{name}: {error}{hint}", file=sys.stderr)
         return USAGE_ERROR
     except GerefaError as error:
         print(f"{name}: {error}", file=sys.stderr)

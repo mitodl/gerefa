@@ -12,7 +12,7 @@ from datetime import datetime
 from importlib.metadata import entry_points
 from typing import Protocol
 
-from gerefa.errors import GerefaError
+from gerefa.errors import GerefaError, NotLoggedInError
 from gerefa.registry import Endpoint, Scalar
 
 PROVIDER_GROUP = "gerefa.credential_providers"
@@ -73,7 +73,7 @@ class EnvironmentProvider:
             names[target] = source
         if missing := sorted(s for s in names.values() if not os.environ.get(s)):
             msg = f"credential {request.name!r} needs these variables: {', '.join(missing)}"
-            raise GerefaError(msg)
+            raise NotLoggedInError(msg)
         return Credential({t: os.environ[s] for t, s in names.items()})
 
 
@@ -86,5 +86,9 @@ def load_provider(name: str) -> CredentialProvider:
     if len(found) > 1:
         msg = f"more than one installed package provides {name!r} credentials"
         raise GerefaError(msg)
-    provider: CredentialProvider = found[0].load()()
+    try:
+        provider: CredentialProvider = found[0].load()()
+    except (ImportError, AttributeError) as error:
+        msg = f"credential provider {name!r} can't be loaded: {error}"
+        raise GerefaError(msg) from error
     return provider
