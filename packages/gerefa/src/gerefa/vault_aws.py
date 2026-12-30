@@ -42,6 +42,10 @@ class VaultAwsProvider:
     def get(self, request: CredentialRequest) -> Credential:
         """Use the cached credentials, or ask Vault for new ones."""
         address = vault.address_of(request)
+        if vault.aws_role():
+            # A pipeline's worker keeps its disk, and another job may be next.
+            token = vault.get_token(address, request)
+            return _credential(_issue(address, token.token, request))
         path = _path(address, request)
         if found := _cached(path):
             return _credential(found)
@@ -61,7 +65,7 @@ class VaultAwsProvider:
         A Vault login is enough to get them, so its expiry counts too.
         """
         address = vault.address_of(request)
-        cached = _cached(_path(address, request))
+        cached = None if vault.aws_role() else _cached(_path(address, request))
         try:
             login = vault.valid_token(address, request)
         except NotLoggedInError:

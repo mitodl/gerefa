@@ -195,6 +195,19 @@ def test_aws_credentials_are_cached_privately(fake, workspace: Path) -> None:
     assert stat.S_IMODE(saved.stat().st_mode) == 0o600
 
 
+def test_a_pipeline_leaves_no_aws_credentials_on_disk(
+    fake, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake.log_in("developer")
+    monkeypatch.setenv("VAULT_AWS_AUTH_ROLE", "worker")
+    monkeypatch.setattr(
+        vault, "_aws_login", lambda _address, _role: vault.VaultToken("good", None)
+    )
+    asked = request(fake.address)
+    assert vault_aws.VaultAwsProvider().get(asked).variables["AWS_ACCESS_KEY_ID"]
+    assert not vault_aws._path(fake.address, asked).exists()
+
+
 def test_credentials_about_to_expire_are_replaced(fake) -> None:
     fake.log_in("developer")
     fake.lease = 4 * 60

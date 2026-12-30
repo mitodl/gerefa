@@ -100,7 +100,7 @@ class VaultProvider:
         """Use the cached token, or log in if someone is there to do it."""
         address = address_of(request)
         found = get_token(address, request)
-        if request.explicit:
+        if request.explicit and not aws_role():
             _save_for_vault_cli(address, found.token)
         variables = {"VAULT_ADDR": address, "VAULT_TOKEN": found.token}
         return Credential(variables, found.expires_at)
@@ -115,8 +115,17 @@ def address_of(request: CredentialRequest) -> str:
     return url_of(request, "vault")
 
 
+def aws_role() -> str | None:
+    """Return the role to log in as with AWS credentials, if this is a pipeline."""
+    return os.environ.get(AWS_ROLE_VARIABLE)
+
+
 def valid_token(address: str, request: CredentialRequest) -> VaultToken:
     """Return the cached token, or say how to log in."""
+    if role := aws_role():
+        # Commands won't use the cached token, so its expiry would mislead.
+        msg = f"each command logs in to {address} with AWS as {role}"
+        raise NotLoggedInError(msg)
     if found := cached_token(address, request.role):
         return found
     msg = f"not logged in to {address} as {request.role}"
@@ -126,8 +135,8 @@ def valid_token(address: str, request: CredentialRequest) -> VaultToken:
 
 def get_token(address: str, request: CredentialRequest) -> VaultToken:
     """Return the cached token, or log in if someone is there to do it."""
-    if aws_role := os.environ.get(AWS_ROLE_VARIABLE):
-        return _aws_login(address, aws_role)
+    if role := aws_role():
+        return _aws_login(address, role)
     try:
         return valid_token(address, request)
     except NotLoggedInError:
@@ -157,7 +166,7 @@ def _aws_login(address: str, role: str) -> VaultToken:
     try:
         from botocore.auth import SigV4Auth
         from botocore.awsrequest import AWSRequest
-        from botocore.exceptions import BotoCoreError
+        from botocore.exceptions import BotoCoreError, ClientError
         from botocore.session import Session
     except ImportError as error:
         msg = f"{AWS_ROLE_VARIABLE} is set, which needs `gerefa[aws]` installed"
@@ -177,7 +186,7 @@ def _aws_login(address: str, role: str) -> VaultToken:
             data=STS_BODY,
         )
         SigV4Auth(credentials, "sts", "us-east-1").add_auth(signed)
-    except BotoCoreError as error:
+    except (BotoCoreError, ClientError) as error:
         msg = f"can't get AWS credentials for the Vault login: {error}"
         raise GerefaError(msg) from error
     headers = json.dumps(dict(signed.headers.items()))

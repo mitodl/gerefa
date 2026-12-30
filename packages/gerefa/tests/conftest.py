@@ -73,7 +73,7 @@ type Write = Callable[..., Path]
 def home(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> Path:
-    """Keep every test away from the real home folder, which holds real logins."""
+    """Keep every test away from the real logins. Only uv's own caches are shared."""
     folder = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(folder))
     # uv would download its Python and packages again for each test.
@@ -85,14 +85,10 @@ def home(
         "UV_PYTHON_INSTALL_DIR",
         os.environ.get("UV_PYTHON_INSTALL_DIR", str(real / ".local/share/uv/python")),
     )
-    for name in (
-        "XDG_CACHE_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "VAULT_AWS_AUTH_ROLE",
-        "VAULT_TOKEN_CACHE_DIR",
-    ):
-        monkeypatch.delenv(name, raising=False)
+    gone = {"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"}
+    for name in list(os.environ):
+        if name in gone or name.startswith(("AWS_", "VAULT_")):
+            monkeypatch.delenv(name)
     return folder
 
 

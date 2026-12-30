@@ -200,11 +200,11 @@ def pipeline(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "hidden")
     monkeypatch.setenv("AWS_SESSION_TOKEN", "session")
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
-    monkeypatch.delenv("AWS_PROFILE", raising=False)
 
 
-def test_a_pipeline_logs_in_with_aws(fake, pipeline) -> None:
-    found = vault.VaultProvider().get(request(fake.address, interactive=False))
+def test_a_pipeline_logs_in_with_aws(fake, pipeline, home: Path) -> None:
+    asked = replace(request(fake.address, interactive=False), explicit=True)
+    found = vault.VaultProvider().get(asked)
     assert found.variables["VAULT_TOKEN"] == "aws-token"
     (sent,) = fake.requested
     assert sent["role"] == "worker"
@@ -222,6 +222,17 @@ def test_a_pipeline_logs_in_with_aws(fake, pipeline) -> None:
     assert "hidden" not in json.dumps(plain)
     # The token stays in memory: workers keep their disks between builds.
     assert not vault.cache_path(fake.address, "developer").exists()
+    assert not (home / ".vault-token").exists()
+
+
+def test_a_pipelines_status_ignores_a_cached_token(fake, pipeline) -> None:
+    path = vault.cache_path(fake.address, "developer")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"token": "persons"}))
+    fake.valid.add("persons")
+    with pytest.raises(NotLoggedInError, match="with AWS as worker"):
+        vault.VaultProvider().expiry(request(fake.address, interactive=False))
+    assert fake.requested == []
 
 
 def test_a_refused_aws_login_says_why(fake, pipeline, monkeypatch) -> None:

@@ -1,6 +1,7 @@
 """Concourse logins, which its command line `fly` keeps in `~/.flyrc`."""
 
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -12,11 +13,13 @@ from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
+from gerefa.cache import cache_folder, lock
 from gerefa.credentials import Credential, CredentialRequest, setting, url_of
 from gerefa.errors import GerefaError, NotLoggedInError
 
 FLY_TIMEOUT_SECONDS = 20
-DOWNLOAD_TIMEOUT_SECONDS = 60
+# fly is about 100 MB.
+DOWNLOAD_TIMEOUT_SECONDS = 300
 EXPIRY_FORMAT = "%a, %d %b %Y %H:%M:%S %Z"
 # What `fly status` prints for a login that is missing or that Concourse refuses.
 LOGGED_OUT = ("not authorized", "logged out", "unknown target")
@@ -46,8 +49,14 @@ class ConcourseProvider:
         except NotLoggedInError:
             if not request.interactive:
                 raise
-            _log_in(name, request)
-            expires_at = self.expiry(request)
+            with lock(cache_folder("gerefa") / "fly-login.lock"):
+                try:
+                    expires_at = self.expiry(request)
+                except NotLoggedInError:
+                    _log_in(name, request)
+                    expires_at = self.expiry(request)
+        if request.explicit:
+            _match_server(name, url_of(request, "concourse"))
         return Credential({"FLY_TARGET": name}, expires_at)
 
     def expiry(self, request: CredentialRequest) -> datetime | None:
@@ -91,19 +100,25 @@ def _installed_path() -> Path:
 
 
 def _find_fly() -> str | None:
-    if found := shutil.which("fly"):
-        return found
-    path = _installed_path()
-    return str(path) if path.is_file() else None
+    """Return Concourse's fly. Fly.io has a command with the same name."""
+    for found in (shutil.which("fly"), str(_installed_path())):
+        if found is None or not Path(found).is_file():
+            continue
+        # Concourse's prints nothing but the version.
+        if re.fullmatch(r"\d+(\.\d+)+\S*", _run(found, "--version").stdout.strip()):
+            return found
+    return None
 
 
-def _run(fly: str, *args: str) -> subprocess.CompletedProcess[str]:
+def _run(
+    fly: str, *args: str, timeout: int = FLY_TIMEOUT_SECONDS
+) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
             [fly, *args],
             capture_output=True,
             text=True,
-            timeout=FLY_TIMEOUT_SECONDS,
+            timeout=timeout,
             stdin=subprocess.DEVNULL,
             check=False,
         )
@@ -141,10 +156,20 @@ def _log_in(name: str, request: CredentialRequest) -> None:
     if done.returncode:
         msg = f"fly couldn't log in to {url} as {request.role}"
         raise GerefaError(msg)
-    # fly refuses most requests when its version isn't the server's.
-    synced = _run(fly, "-t", name, "sync")
-    if synced.returncode:
+
+
+def _match_server(name: str, url: str) -> None:
+    """Update fly to the server's version. fly refuses most requests otherwise."""
+    fly = _find_fly()
+    if fly is None:
+        return
+    try:
+        synced = _run(fly, "-t", name, "sync", timeout=DOWNLOAD_TIMEOUT_SECONDS)
         reason = " ".join(f"{synced.stdout} {synced.stderr}".split())
+        failed = synced.returncode != 0
+    except GerefaError as error:
+        reason, failed = str(error), True
+    if failed:
         print(f"Couldn't update fly to match {url}: {reason}", file=sys.stderr)
 
 
@@ -177,6 +202,6 @@ def _download(url: str) -> str:
     except (OSError, HTTPException) as error:
         msg = f"can't install fly from {url}: {error}"
         raise GerefaError(msg) from error
-    if shutil.which("fly") is None:
-        print(f"Add {path.parent} to your PATH to run fly yourself.", file=sys.stderr)
+    if shutil.which("fly") != str(path):
+        print(f"Put {path.parent} first in your PATH to run it.", file=sys.stderr)
     return str(path)

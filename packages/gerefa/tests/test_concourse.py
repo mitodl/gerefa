@@ -2,11 +2,14 @@
 
 import threading
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
+from gerefa import concourse
 from gerefa.concourse import ConcourseProvider
 from gerefa.credentials import CredentialRequest
 from gerefa.errors import GerefaError, NotLoggedInError
@@ -22,7 +25,7 @@ case "$*" in
   targets) cat "$HOME/targets" 2>/dev/null; exit 0 ;;
   *" status") if [ -f "$HOME/status" ]; then cat "$HOME/status" >&2; exit 1; fi ;;
   *" login "*) echo "open this address"; cp "$HOME/after-login" "$HOME/targets" ;;
-  *" sync") exit 0 ;;
+  *" sync") if [ -f "$HOME/sync" ]; then . "$HOME/sync"; fi ;;
 esac
 """
 
@@ -78,7 +81,8 @@ def test_a_missing_login(fly: Path, targets: str, status: str | None) -> None:
 
 
 def test_a_login_keeps_stdout_clean(fly: Path, capfd) -> None:
-    ConcourseProvider().get(request(interactive=True))
+    asked = replace(request(interactive=True), explicit=True)
+    ConcourseProvider().get(asked)
     out, err = capfd.readouterr()
     assert out == ""
     assert "Choose GitHub." in err
@@ -152,3 +156,28 @@ def test_a_bad_download_is_not_installed(
     with pytest.raises(GerefaError):
         ConcourseProvider().get(request(server(b"\x00not a program"), interactive=True))
     assert list((fly / ".local/bin").iterdir()) == []
+
+
+@pytest.mark.parametrize("sync", ["echo denied >&2; exit 1", "exec sleep 5"])
+def test_a_failed_update_does_not_fail_the_login(
+    fly: Path, monkeypatch: pytest.MonkeyPatch, capfd, sync: str
+) -> None:
+    monkeypatch.setattr(concourse, "DOWNLOAD_TIMEOUT_SECONDS", 0.5)
+    (fly / "targets").write_text(VALID)
+    (fly / "sync").write_text(sync)
+    ConcourseProvider().get(replace(request(), explicit=True))
+    assert "Couldn't update fly" in capfd.readouterr().err
+
+
+def test_two_logins_at_once_open_one_browser(fly: Path) -> None:
+    with ThreadPoolExecutor(2) as pool:
+        list(
+            pool.map(lambda _: ConcourseProvider().get(request(interactive=True)), "ab")
+        )
+    assert (fly / "calls").read_text().count(" login ") == 1
+
+
+def test_fly_io_is_not_concourse(fly: Path) -> None:
+    (fly / "bin" / "fly").write_text("#!/bin/sh\necho fly v0.3.1 linux/amd64\n")
+    with pytest.raises(NotLoggedInError, match="fly isn't installed"):
+        ConcourseProvider().get(request())
