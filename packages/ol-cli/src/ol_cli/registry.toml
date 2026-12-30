@@ -60,6 +60,13 @@ roles = ["infrastructure", "main"]
 default_role = "infrastructure"
 settings = { target = "{role}", hint = "In the browser, choose GitHub. Any member of the mitodl organization gets access." }
 
+# Your own StarRocks user. Keycloak decides what it can do, so there is one role.
+[credentials.starrocks]
+provider = "starrocks"
+roles = ["yourself"]
+default_role = "yourself"
+settings = { client_id = "ol-starrocks-cli", callback_port = 18080 }
+
 [clusters]
 credential = "aws-eks"
 region = "us-east-1"
@@ -74,11 +81,12 @@ ci = { url = "https://sso-ci.ol.mit.edu" }
 qa = { url = "https://sso-qa.ol.mit.edu" }
 production = { url = "https://sso.ol.mit.edu" }
 
+# An `issuer` means that StarRocks accepts your own Keycloak login. CI's doesn't.
 [services.starrocks.environments]
 local = { host = "127.0.0.1", port = 9030 }
 ci = { host = "lakehouse.ci.starrocks.ol.mit.edu", port = 9030 }
-qa = { host = "lakehouse.qa.starrocks.ol.mit.edu", port = 9030 }
-production = { host = "lakehouse.starrocks.ol.mit.edu", port = 9030 }
+qa = { host = "lakehouse.qa.starrocks.ol.mit.edu", port = 9030, issuer = "https://sso-qa.ol.mit.edu/realms/ol-data-platform" }
+production = { host = "lakehouse.starrocks.ol.mit.edu", port = 9030, issuer = "https://sso.ol.mit.edu/realms/ol-data-platform" }
 
 [services.superset.environments]
 ci = { url = "https://bi-ci.ol.mit.edu" }
@@ -99,7 +107,7 @@ shared = { url = "https://cicd.odl.mit.edu" }
 docker_memory_gb = 12
 root_certificate = "~/.local/share/ol-local-dev/ca/rootCA.pem"
 stack_setup = "Run ./local-dev/scripts/setup.sh in ol-infrastructure"
-ports = { 8250 = "the Vault login", 8080 = "the ToolHive login" }
+ports = { 8250 = "the Vault login", 8080 = "the ToolHive login", 18080 = "the StarRocks login" }
 
 # Linux only. On a Mac or WSL, Docker is an app that you install yourself.
 [machine.docker_packages]
