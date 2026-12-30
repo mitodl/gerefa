@@ -11,6 +11,7 @@ dependencies = ["cyclopts>=5.7,<6", "pydantic>=2.10,<3"]
 [project.entry-points."gerefa.credential_providers"]
 environment = "gerefa.credentials:EnvironmentProvider"
 vault = "gerefa.vault:VaultProvider"
+vault-aws = "gerefa.vault_aws:VaultAwsProvider"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]

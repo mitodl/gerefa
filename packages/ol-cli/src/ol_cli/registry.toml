@@ -38,6 +38,23 @@ provider = "vault"
 roles = ["readonly", "developer", "admin"]
 default_role = "developer"
 
+# Production Vault issues the AWS credentials for every EKS cluster, CI and QA too.
+[credentials.aws-eks]
+provider = "vault-aws"
+environment = "production"
+roles = ["readonly", "developer"]
+default_role = "developer"
+settings = { mount = "aws-mitx", aws_role = "eks-cluster-shared-{role}-role" }
+
+[clusters]
+credential = "aws-eks"
+region = "us-east-1"
+kubeconfig = "~/.kube/ol-eks.yaml"
+readonly_role = "readonly"
+# Pulumi cuts long role names short, and this much of `eks-admin-role` always stays.
+admin_role_prefix = "{cluster}-eks-admi"
+replaces = "scripts/eks/eks.py"
+
 [services.keycloak.environments]
 ci = { url = "https://sso-ci.ol.mit.edu" }
 qa = { url = "https://sso-qa.ol.mit.edu" }

@@ -58,7 +58,7 @@ def statuses(registry: Registry) -> Iterator[CredentialStatus]:
                     role=role,
                 )
                 try:
-                    credential = load_provider(spec.provider).get(
+                    expires_at = load_provider(spec.provider).expiry(
                         _request(registry, name, environment, role, interactive=False)
                     )
                 except UnavailableError:
@@ -68,7 +68,7 @@ def statuses(registry: Registry) -> Iterator[CredentialStatus]:
                 except GerefaError as error:
                     yield row(state="error", message=str(error))
                 else:
-                    yield row(state="valid", expires_at=credential.expires_at)
+                    yield row(state="valid", expires_at=expires_at)
 
 
 def _expiry(expires_at: datetime | None) -> str:

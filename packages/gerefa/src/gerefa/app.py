@@ -11,11 +11,11 @@ from typing import Annotated
 
 from cyclopts import App, CycloptsError, Parameter
 
+from gerefa import clusters, login
 from gerefa.catalog import Catalog, load_catalog
 from gerefa.config import Settings, load_settings
 from gerefa.dispatch import execute, prepare
 from gerefa.errors import GerefaError, NotLoggedInError
-from gerefa.login import add_commands
 from gerefa.registry import Registry, load_registry
 
 EXTENSION_GROUP = "gerefa.extensions"
@@ -105,7 +105,8 @@ def build_app(
             )
         return 1 if catalog.problems else 0
 
-    add_commands(app, name, registry, interactive)
+    login.add_commands(app, name, registry, interactive)
+    clusters.add_commands(app, name, registry, interactive)
 
     for extension in entry_points(group=EXTENSION_GROUP):
         if extension.name in app:

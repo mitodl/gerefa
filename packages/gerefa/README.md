@@ -104,13 +104,41 @@ A credential's `environment` is where it comes from. `target` follows the comman
 
 `<name> login <credential> --env qa --role developer` gets a credential ahead of time. Commands also log in by themselves when they need to and someone is at the terminal. `<name> status` shows which credentials are valid and when they expire, and never logs in. It exits `1` if one can't be checked.
 
+### Reaching clusters
+
+With a `[clusters]` table, `<name> cluster kubeconfig` writes a kubeconfig that covers every EKS cluster in one AWS account. It needs `aws` and `kubectl`.
+
+```toml
+[credentials.aws]
+provider = "vault-aws"
+environment = "production"
+roles = ["readonly", "developer"]
+default_role = "developer"
+settings = { mount = "aws", aws_role = "eks-{role}" }
+
+[clusters]
+credential = "aws"
+region = "us-east-1"
+kubeconfig = "~/.kube/acme.yaml"
+readonly_role = "readonly"
+admin_role_prefix = "{cluster}-admin"
+```
+
+- kubectl gets each token by running `<name> cluster token`, so install the command somewhere permanent first. The kubeconfig holds its full path.
+- No cluster is the default unless you pass `--current-context`, so a bare `kubectl` can't reach one by accident.
+- `--with-readonly` adds a read-only context for each cluster, e.g. for an agent.
+- `--role admin` assumes each cluster's admin role with your own AWS identity, not with Vault's credentials. It is offered only if `admin_role_prefix` is set.
+- `replaces` names an older script by its path. `--remove-old` removes that script's entries from `~/.kube/config` and keeps a backup.
+
 ## Extend it
 
 Both extension points are Python entry points, installed beside the distribution:
 
-- `gerefa.credential_providers`: a class with a `get(request)` method that returns a `Credential`. The core includes `environment`, which copies variables that are already set. Use it in pipelines. Each source name must contain `{environment}` and `{role}`, so with the registry above a QA run reads `WAREHOUSE_QA_READONLY`. The source variables stay visible to the command, so give a pipeline only the ones it needs.
+- `gerefa.credential_providers`: a class with two methods. `get(request)` returns a `Credential`, and `expiry(request)` says when it ends without creating one. The core includes `environment`, which copies variables that are already set. Use it in pipelines. Each source name must contain `{environment}` and `{role}`, so with the registry above a QA run reads `WAREHOUSE_QA_READONLY`. The source variables stay visible to the command, so give a pipeline only the ones it needs.
 
   It also includes `vault`, which logs in to HashiCorp Vault with a browser and sets `VAULT_ADDR` and `VAULT_TOKEN`. The role is Vault's OIDC role, which must allow the redirect address `http://localhost:8250/oidc/callback`. The address is the `url` of the registry service called `vault`, or the one named by the `service` setting. Tokens are cached in `VAULT_TOKEN_CACHE_DIR`, `$XDG_CACHE_HOME/vault` or `~/.cache/vault`, and every command shares them.
+
+  `vault-aws` gets AWS credentials from the Vault AWS secrets engine at `mount`. `{role}` in the `aws_role` setting stands for the role, and the Vault login uses the OIDC role of the same name. They are cached in `$XDG_CACHE_HOME/gerefa/aws` or `~/.cache/gerefa/aws`.
 - `gerefa.extensions`: a [cyclopts](https://cyclopts.readthedocs.io) app or function to add as a top-level command.
 
 `<name> commands --json` describes every command, its repo, effect, environments and credentials.

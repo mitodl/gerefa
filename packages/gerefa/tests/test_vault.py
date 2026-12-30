@@ -20,7 +20,7 @@ from urllib.request import urlopen
 
 import pytest
 
-from gerefa import credentials, vault
+from gerefa import cache, credentials, vault
 from gerefa.app import build_app
 from gerefa.catalog import load_catalog
 from gerefa.config import load_settings
@@ -386,12 +386,12 @@ def test_a_login_waits_out_the_one_ahead_and_its_wait(
     fake, browser, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     browser({"state": "right", "code": "c"})
-    monkeypatch.setattr(vault, "LOGIN_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(cache, "LOCK_TIMEOUT_SECONDS", 1)
     path = vault.cache_path(fake.address, "developer").with_suffix(".lock")
     held = threading.Event()
 
     def hold() -> None:
-        with vault._lock(path):
+        with cache.lock(path):
             held.set()
             time.sleep(1.4)
 
@@ -403,9 +403,9 @@ def test_a_login_waits_out_the_one_ahead_and_its_wait(
 def test_a_login_that_waits_says_so(
     fake, browser, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    monkeypatch.setattr(vault, "LOGIN_TIMEOUT_SECONDS", 0.3)
-    lock = vault.cache_path(fake.address, "developer").with_suffix(".lock")
-    with vault._lock(lock), pytest.raises(GerefaError, match="another terminal"):
+    monkeypatch.setattr(cache, "LOCK_TIMEOUT_SECONDS", 0.3)
+    path = vault.cache_path(fake.address, "developer").with_suffix(".lock")
+    with cache.lock(path), pytest.raises(GerefaError, match="another terminal"):
         vault.log_in(fake.address, "developer")
     assert "Waiting for a login" in capsys.readouterr().err
 
