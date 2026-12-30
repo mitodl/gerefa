@@ -46,6 +46,11 @@ Both packages have the same version, and a tag publishes them to PyPI.
 1. In a pull request, set the new version in both `pyproject.toml` files and in `ol-cli`'s `gerefa==` dependency, then run `uv lock`.
 2. After it merges, tag that commit on `main`, e.g. `git tag v0.2.0 && git push origin v0.2.0`.
 
+Before the first release, someone has to do this once:
+
+1. In this repo's settings, create the environments `pypi-gerefa` and `pypi-ol-cli`. Limit both to tags that match `v*`, and require a reviewer. Without a reviewer, anyone who can push here can publish.
+2. On PyPI, add a pending trusted publisher for each project, with owner `mitodl`, repository `gerefa` and workflow `release.yml`. `gerefa` uses the environment `pypi-gerefa`, and `ol-cli` uses `pypi-ol-cli`.
+
 ## License
 
 BSD-3-Clause
