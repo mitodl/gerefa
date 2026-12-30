@@ -215,6 +215,15 @@ def test_a_refused_aws_role_says_why(fake) -> None:
         vault_aws.VaultAwsProvider().get(request(fake.address, "forbidden-role"))
 
 
+@pytest.mark.parametrize("missing", ["mount", "aws_role"])
+def test_a_missing_setting_is_named(fake, missing: str) -> None:
+    fake.log_in("developer")
+    asked = request(fake.address)
+    del asked.settings[missing]
+    with pytest.raises(GerefaError, match=f"has no `{missing}` in its settings"):
+        vault_aws.VaultAwsProvider().get(asked)
+
+
 def test_status_issues_no_credentials(fake, run, capsys) -> None:
     fake.log_in("developer")
     assert run("status", "--json") == 0

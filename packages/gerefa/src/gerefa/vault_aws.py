@@ -73,13 +73,20 @@ class VaultAwsProvider:
         return max(login.expires_at, cached.expires_at)
 
 
+def _setting(request: CredentialRequest, name: str) -> str:
+    if name not in request.settings:
+        msg = f"credential {request.name!r} has no `{name}` in its settings"
+        raise GerefaError(msg)
+    return str(request.settings[name])
+
+
 def _aws_role(request: CredentialRequest) -> str:
-    return str(request.settings["aws_role"]).replace("{role}", request.role)
+    return _setting(request, "aws_role").replace("{role}", request.role)
 
 
 def _path(address: str, request: CredentialRequest) -> Path:
     # Not in Vault's cache folder, which some containers can read.
-    parts = [address, str(request.settings["mount"]), _aws_role(request)]
+    parts = [address, _setting(request, "mount"), _aws_role(request)]
     name = "_".join(parts).replace("/", "_").replace(":", "_")
     return cache_folder("gerefa") / "aws" / f"{name}.json"
 
@@ -97,7 +104,7 @@ def _issue(address: str, token: str, request: CredentialRequest) -> _Cached:
     asked_at = datetime.now(UTC)
     try:
         lease = vault.call(
-            _Lease, address, f"{request.settings['mount']}/creds/{role}", token=token
+            _Lease, address, f"{_setting(request, 'mount')}/creds/{role}", token=token
         )
     except HTTPError as error:
         msg = (
