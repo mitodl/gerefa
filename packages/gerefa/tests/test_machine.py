@@ -10,12 +10,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from run_command import run_command
 
 from gerefa import doctor, machine, setup
-from gerefa.app import build_app
-from gerefa.catalog import load_catalog
-from gerefa.config import load_settings
-from gerefa.errors import GerefaError, UsageError
+from gerefa.credentials import EnvironmentProvider
+from gerefa.errors import GerefaError, NotLoggedInError, UsageError
 from gerefa.machine import Platform
 from gerefa.registry import Profile, load_registry, version_parts
 
@@ -100,10 +99,7 @@ class Computer:
 
     def run(self, *tokens: str, interactive: bool = False) -> object:
         registry = load_registry(self.root / "registry.toml")
-        settings = load_settings("demo", registry)
-        catalog = load_catalog(registry, settings)
-        app = build_app("demo", registry, settings, catalog, interactive=interactive)
-        return app(tokens, exit_on_error=False, result_action="return_value")
+        return run_command(registry, *tokens, interactive=interactive)
 
     def checks(self, capsys: pytest.CaptureFixture[str], *profiles: str) -> dict:
         self.run("doctor", *(f"--profile={p}" for p in profiles), "--json")
@@ -477,6 +473,43 @@ def test_hooks_with_a_persons_own_hooks_folder(
     assert (
         "commit hooks in" in shown.out or "its commit hooks" in shown.out
     ) != refused
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+# With a saved login, the check fails. Without one, the login does.
+@pytest.mark.parametrize("fails", ["expiry", "get"])
+def test_setup_works_while_a_login_service_is_down(
+    computer: Computer, capsys, monkeypatch, interactive: bool, fails: str
+) -> None:
+    def missing(*_: object) -> None:
+        msg = "no login"
+        raise NotLoggedInError(msg)
+
+    def down(*_: object) -> None:
+        msg = "can't reach it"
+        raise GerefaError(msg)
+
+    monkeypatch.setattr(EnvironmentProvider, "expiry", missing)
+    monkeypatch.setattr(EnvironmentProvider, fails, down)
+    computer.run("setup", "--profile=ops", "--yes", interactive=interactive)
+    assert installs(computer)
+    told = "Next: Log in to db later: can't reach it" in capsys.readouterr().err
+    assert told == interactive
+
+
+def test_a_failed_install_is_not_pinned(computer: Computer) -> None:
+    computer.add("mise", '#!/bin/sh\n[ "$1" = ls ] && echo "[]"\n')
+    with pytest.raises(GerefaError, match="mise install"):
+        computer.run("setup", "--profile=ops", "--yes")
+    assert not setup.tools_file("demo").exists()
+
+
+def test_a_missing_compose_plugin_is_reported(computer: Computer, capsys) -> None:
+    docker = DOCKER.format(version="29", info='{"MemTotal": 16000000000}')
+    computer.add("docker", docker.replace("echo 5.0.0", "exit 1"))
+    assert computer.checks(capsys, "web")["docker compose"]["state"] == "problem"
+    computer.run("setup", "--profile=web", "--yes")
+    assert "Next: Install Docker's Compose plugin" in capsys.readouterr().err
 
 
 def test_setup_refuses_sudo(computer: Computer, monkeypatch) -> None:

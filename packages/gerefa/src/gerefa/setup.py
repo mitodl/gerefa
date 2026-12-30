@@ -14,6 +14,7 @@ import sys
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -25,11 +26,13 @@ from gerefa.credentials import load_provider
 from gerefa.errors import GerefaError, NotLoggedInError, UsageError
 from gerefa.login import request_for
 from gerefa.machine import (
+    COMPOSE_ADVICE,
     MISE_ADVICE,
     VERSION,
     Platform,
     chosen_profile,
     docker_failure,
+    has_compose,
     probe,
     search_path,
     tool_states,
@@ -148,9 +151,14 @@ def system_steps(
             ["ca-certificates", "extrepo"] if here.manager == "apt" else ["mise"]
         )
     docker: dict[str, Any] = {}
-    if profile.docker and (failure := docker_failure()):
-        docker = _docker_needs(registry, here, failure, advice)
-        packages += docker.pop("packages", [])
+    if profile.docker:
+        if failure := docker_failure():
+            docker = _docker_needs(registry, here, failure, advice)
+            packages += docker.pop("packages", [])
+        elif not has_compose():
+            # Which package fits depends on where this Docker came from. A
+            # distribution's own can replace Docker's.
+            advice.append(COMPOSE_ADVICE)
     wanted: dict[str, Any] = {
         "manager": here.manager,
         "packages": packages,
@@ -249,9 +257,10 @@ def tool_steps(
         return []
 
     def apply() -> None:
+        # First, so that a failed download doesn't leave a pin with nothing behind it.
+        _run(["mise", "install", *(f"{tool}@{after[tool]}" for tool in install)])
         path.parent.mkdir(parents=True, exist_ok=True)
         write_private(path, _tools_text(name, after))
-        _run(["mise", "install", *(f"{tool}@{after[tool]}" for tool in install)])
 
     listed = ", ".join(f"{tool} {after[tool]}" for tool in install)
     return [Step(f"Install with mise: {listed}", apply)]
@@ -328,11 +337,21 @@ def repo_steps(
 
 
 def login_steps(
-    name: str, registry: Registry, profile: Profile, interactive: bool
+    registry: Registry, profile: Profile, advice: list[str]
 ) -> tuple[list[Step], list[Step]]:
     """Log in to GitHub, which cloning may need, and to the profile's credentials."""
     first: list[Step] = []
     later: list[Step] = []
+
+    def attempt(check: Callable[[], object], name: str) -> None:
+        try:
+            check()
+        except NotLoggedInError:
+            raise
+        except GerefaError as error:
+            # Vault may be down, or need a VPN. The rest of setup doesn't.
+            advice.append(f"Log in to {name} later: {error}")
+
     if "gh" in profile.tools:
         done = probe(["gh", "auth", "status"])
         if done is None or done.returncode:
@@ -343,19 +362,19 @@ def login_steps(
         spec = registry.credentials[use.name]
         role = use.role or spec.default_role
         provider = load_provider(spec.provider)
-        request = request_for(registry, use.name, use.environment, role, interactive)
+        request = request_for(
+            registry, use.name, use.environment, role, interactive=True
+        )
         try:
-            provider.expiry(request)
+            attempt(partial(provider.expiry, request), use.name)
         except NotLoggedInError:
             later.append(
                 Step(
                     f"Log in to {use.name} for {use.environment} as {role}",
-                    lambda provider=provider, request=request: provider.get(request),  # type: ignore[misc]
+                    partial(attempt, partial(provider.get, request), use.name),
                 )
             )
-    if interactive:
-        return first, later
-    return [], []
+    return first, later
 
 
 def add_commands(
@@ -388,7 +407,9 @@ def add_commands(
             )
             raise GerefaError(msg)
         advice: list[str] = []
-        github, logins = login_steps(name, registry, chosen, interactive)
+        github, logins = (
+            login_steps(registry, chosen, advice) if interactive else ([], [])
+        )
         steps = [
             *system_steps(registry, chosen, here, advice),
             *tool_steps(name, registry, chosen, advice),

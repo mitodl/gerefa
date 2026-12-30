@@ -154,8 +154,8 @@ docker = true
 next_steps = ["Run ./start.sh in tools"]
 ```
 
-- `doctor` installs nothing and never logs in. It exits `1` if it finds a problem. A warning, such as a login that has expired, doesn't count.
-- `setup` prints its plan and asks before it changes anything. `--yes` skips the question. A second run has nothing left to do.
+- `doctor` installs nothing and never logs in. Like `status`, it deletes a cached Vault token that Vault has rejected. It exits `1` if it finds a problem. A warning, such as a login that has expired, doesn't count.
+- `setup` prints its plan and asks before it changes anything. Working out the plan can download pyinfra to uv's cache. `--yes` skips the question. A second run has nothing left to do.
 - It works on macOS (Apple silicon, with Homebrew), Debian, Ubuntu, Arch and what is based on them.
 - [mise](https://mise.jdx.dev) installs the tools that have a `version`. A `package` comes from the platform's own package manager, through [pyinfra](https://pyinfra.com), as mise does if it isn't there. On Debian and Ubuntu, mise comes from `extrepo`.
 - A tool that is already there and new enough is left alone. One that an earlier `setup` installed follows the `version` given here. mise's file is `~/.config/mise/conf.d/<name>.toml`, and a version in your own `config.toml` wins over it.

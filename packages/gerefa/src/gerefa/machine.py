@@ -188,6 +188,17 @@ def docker_failure() -> str | None:
     return (done.stderr if done else "") or "it doesn't answer"
 
 
+COMPOSE_ADVICE = (
+    "Install Docker's Compose plugin: https://docs.docker.com/compose/install/"
+)
+
+
+def has_compose() -> bool:
+    """Whether Docker has its Compose plugin."""
+    done = probe(["docker", "compose", "version", "--short"])
+    return done is not None and done.returncode == 0
+
+
 def chosen_profile(
     name: str, registry: Registry, settings: Settings, asked: list[str] | None
 ) -> Profile:

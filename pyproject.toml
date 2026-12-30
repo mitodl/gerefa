@@ -18,6 +18,8 @@ gerefa = { workspace = true }
 ol-cli = { workspace = true }
 
 [tool.pytest.ini_options]
+# For the tests' shared helpers.
+pythonpath = ["packages/gerefa/tests"]
 testpaths = ["packages"]
 addopts = "--import-mode=importlib"
 

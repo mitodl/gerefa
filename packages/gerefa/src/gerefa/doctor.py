@@ -20,10 +20,12 @@ from gerefa.credentials import load_provider
 from gerefa.errors import GerefaError, NotLoggedInError
 from gerefa.login import request_for
 from gerefa.machine import (
+    COMPOSE_ADVICE,
     MISE_ADVICE,
     Platform,
     ToolState,
     chosen_profile,
+    has_compose,
     probe,
     tool_states,
 )
@@ -140,13 +142,12 @@ def _docker(context: Context) -> Iterator[Check]:
         detail=f"{memory} GB of memory" + (f", and {wanted} is better" if low else ""),
         fix="Give Docker more memory in its settings" if low else None,
     )
-    compose = probe(["docker", "compose", "version", "--short"])
-    if compose is None or compose.returncode:
+    if not has_compose():
         yield Check(
             name="docker compose",
             state="problem",
             detail="not installed",
-            fix="Install Docker's compose plugin",
+            fix=COMPOSE_ADVICE,
         )
 
 
@@ -347,7 +348,7 @@ def add_commands(app: App, name: str, registry: Registry, settings: Settings) ->
         profile: list[str] | None = None,
         json_output: Annotated[bool, Parameter("--json", negative=())] = False,
     ) -> int:
-        """Check that this machine is ready to work on. Changes nothing.
+        """Check that this machine is ready to work on. Installs nothing.
 
         :param profile: The kind of work to check for. Repeat it to combine several.
         """
