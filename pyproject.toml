@@ -18,6 +18,8 @@ gerefa = { workspace = true }
 ol-cli = { workspace = true }
 
 [tool.pytest.ini_options]
+# For the tests' shared helpers.
+pythonpath = ["packages/gerefa/tests"]
 testpaths = ["packages"]
 addopts = "--import-mode=importlib"
 
@@ -28,3 +30,5 @@ src = ["packages/gerefa/src", "packages/ol-cli/src"]
 [tool.mypy]
 strict = true
 files = ["packages/gerefa/src", "packages/ol-cli/src"]
+# pyinfra runs these in its own environment, which has the types.
+exclude = ["/deploys/"]

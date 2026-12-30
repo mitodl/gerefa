@@ -12,11 +12,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from run_command import run_command
 
 from gerefa import cache, clusters, vault, vault_aws
-from gerefa.app import build_app
-from gerefa.catalog import load_catalog
-from gerefa.config import load_settings
 from gerefa.credentials import CredentialRequest
 from gerefa.errors import GerefaError, NotLoggedInError, UsageError
 from gerefa.registry import load_registry
@@ -150,10 +148,7 @@ replaces = "scripts/old.py"
 def run(fake, workspace: Path):
     def call(*tokens: str, interactive: bool = False) -> object:
         registry = load_registry(workspace / "registry.toml")
-        settings = load_settings("demo", registry)
-        catalog = load_catalog(registry, settings)
-        app = build_app("demo", registry, settings, catalog, interactive=interactive)
-        return app(tokens, exit_on_error=False, result_action="return_value")
+        return run_command(registry, *tokens, interactive=interactive)
 
     return call
 

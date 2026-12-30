@@ -201,7 +201,9 @@ def _read(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
     text = _run(
-        ["kubectl", "config", "view", "--raw", "-o", "json", "--kubeconfig", str(path)]
+        ["kubectl", "config", "view", "--raw", "-o", "json", "--kubeconfig", str(path)],
+        # kubectl may be a mise shim, which would download a version that is missing.
+        {**os.environ, "MISE_AUTO_INSTALL": "false"},
     )
     config: dict[str, Any] = json.loads(text)
     return config
@@ -218,6 +220,11 @@ def _is_replaced(user: dict[str, Any], spec: Clusters) -> bool:
     return bool(
         spec.replaces and arguments and arguments[0].endswith(f"/{spec.replaces}")
     )
+
+
+def has_replaced(path: Path, spec: Clusters) -> bool:
+    """Whether a kubeconfig still has entries that use the old script."""
+    return any(_is_replaced(user, spec) for user in _read(path).get("users") or [])
 
 
 def _is_ours(user: dict[str, Any], spec: Clusters) -> bool:
@@ -370,7 +377,7 @@ def add_commands(app: App, name: str, registry: Registry, interactive: bool) -> 
                     f"The backup is {backup}",
                     file=sys.stderr,
                 )
-        elif any(_is_replaced(u, spec) for u in _read(default).get("users") or []):
+        elif has_replaced(default, spec):
             print(
                 f"{name}: {default} still has entries that use {spec.replaces}. "
                 f"Run this again with --remove-old to remove them",

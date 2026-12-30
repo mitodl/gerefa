@@ -14,4 +14,16 @@ Settings are read in this order, and a later one wins:
 # ~/.config/ol/config.toml
 workspace_root = "~/src"
 repos = { lehrer = "~/elsewhere/lehrer" }
+profiles = ["learn"]
 ```
+
+## Set up a machine
+
+Install [uv](https://docs.astral.sh/uv/) and this package, then:
+
+```sh
+ol setup --profile learn
+ol doctor --profile learn
+```
+
+The profiles are `learn`, `data`, `infra` and `openedx`. `registry.toml` has the only list of the tools they need.

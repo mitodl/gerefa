@@ -5,11 +5,19 @@ that is validated here.
 """
 
 import tomllib
+from collections.abc import Sequence
 from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from gerefa.errors import GerefaError
 
@@ -18,7 +26,7 @@ type Endpoint = dict[str, Scalar]
 
 TARGET_ENVIRONMENT = "target"
 # A repo's command runs first, so it could otherwise stand in for one of these.
-CORE_COMMANDS = {"cluster", "commands", "login", "status"}
+CORE_COMMANDS = {"cluster", "commands", "doctor", "login", "setup", "status"}
 
 
 class Model(BaseModel):
@@ -85,6 +93,84 @@ class Clusters(Model):
     replaces: str | None = None
 
 
+def version_parts(version: str) -> tuple[int, ...]:
+    """Split a version for comparing, without trailing zeros: 5.9.0 equals 5.9."""
+    parts = [int(part) for part in version.split(".")]
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+class Tool(Model):
+    """A program people need, by the name they run."""
+
+    # What setup installs. Without it, the tool is only checked.
+    version: str | None = None
+    # The oldest version that works.
+    minimum: str | None = None
+    # mise's name for it, if that is different.
+    mise: str | None = None
+    # The system package that has it, for a tool that mise doesn't install.
+    package: str | None = None
+    version_args: list[str] = Field(default_factory=lambda: ["--version"])
+
+    @field_validator("minimum")
+    @classmethod
+    def _numbers(cls, value: str | None) -> str | None:
+        if value is not None:
+            version_parts(value)
+        return value
+
+
+class LoginUse(Model):
+    """A credential that people with a profile need every day."""
+
+    name: str
+    environment: str
+    role: str | None = None
+
+
+class Profile(Model):
+    """What one kind of work needs on a machine. Profiles can be combined."""
+
+    help: str = ""
+    tools: list[str] = Field(default_factory=list)
+    repos: list[str] = Field(default_factory=list)
+    docker: bool = False
+    # Names that must point at this machine.
+    hosts: list[str] = Field(default_factory=list)
+    credentials: list[LoginUse] = Field(default_factory=list)
+    # What to do after setup.
+    next_steps: list[str] = Field(default_factory=list)
+
+    @classmethod
+    def combine(cls, profiles: Sequence[Self]) -> Self:
+        """Return everything that any of these profiles needs, without repeats."""
+        combined: dict[str, object] = {"docker": any(p.docker for p in profiles)}
+        for name in cls.model_fields.keys() - {"help", "docker"}:
+            values: list[object] = []
+            for profile in profiles:
+                values += [v for v in getattr(profile, name) if v not in values]
+            combined[name] = values
+        return cls.model_validate(combined)
+
+
+class Machine(Model):
+    """What `doctor` checks and `setup` installs."""
+
+    tools: dict[str, Tool] = Field(default_factory=dict)
+    # Installed on Linux where Docker is missing, by ID from /etc/os-release, or ID
+    # and release, e.g. `debian-12`. An empty list gives advice instead.
+    docker_packages: dict[str, list[str]] = Field(default_factory=dict)
+    docker_memory_gb: int = 0
+    # A certificate that browsers and tools here must trust, once it exists.
+    root_certificate: str | None = None
+    # Ports that must be free at some moment, and what uses each one.
+    ports: dict[int, str] = Field(default_factory=dict)
+    # What to run when `hosts` or `root_certificate` isn't set up.
+    stack_setup: str | None = None
+
+
 class Registry(Model):
     """Everything the core needs to know about one organization."""
 
@@ -95,6 +181,8 @@ class Registry(Model):
     services: dict[str, Service] = Field(default_factory=dict)
     credentials: dict[str, CredentialSpec] = Field(default_factory=dict)
     clusters: Clusters | None = None
+    machine: Machine = Field(default_factory=Machine)
+    profiles: dict[str, Profile] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _references_exist(self) -> Self:
@@ -119,6 +207,7 @@ class Registry(Model):
                 msg = f"credential {name!r} names unknown environment {credential.environment!r}"
                 raise ValueError(msg)
         self._check_clusters()
+        self._check_profiles()
         return self
 
     def _check_clusters(self) -> None:
@@ -132,6 +221,33 @@ class Registry(Model):
         if self.clusters.readonly_role not in credential.roles:
             msg = f"readonly_role {self.clusters.readonly_role!r} is not in {name}'s roles"
             raise ValueError(msg)
+
+    def _check_profiles(self) -> None:
+        for name, profile in self.profiles.items():
+            for kind, wanted, known in (
+                ("tools", profile.tools, self.machine.tools),
+                ("repos", profile.repos, self.repos),
+                (
+                    "credentials",
+                    [c.name for c in profile.credentials],
+                    self.credentials,
+                ),
+            ):
+                if unknown := set(wanted) - set(known):
+                    msg = f"profile {name!r} names unknown {kind}: {sorted(unknown)}"
+                    raise ValueError(msg)
+            for use in profile.credentials:
+                spec = self.credentials[use.name]
+                sources = (
+                    set(self.environments)
+                    if spec.environment == TARGET_ENVIRONMENT
+                    else {spec.environment}
+                )
+                if use.environment not in sources or (
+                    use.role and use.role not in spec.roles
+                ):
+                    msg = f"profile {name!r}: {use.name!r} has no such environment or role"
+                    raise ValueError(msg)
 
     def endpoints(self, environment: str) -> dict[str, Endpoint]:
         """Return the services that have an instance in this environment."""

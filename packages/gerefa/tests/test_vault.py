@@ -19,11 +19,9 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen
 
 import pytest
+from run_command import run_command
 
 from gerefa import cache, credentials, vault
-from gerefa.app import build_app
-from gerefa.catalog import load_catalog
-from gerefa.config import load_settings
 from gerefa.credentials import CredentialRequest
 from gerefa.errors import GerefaError, NotLoggedInError, UnavailableError
 from gerefa.registry import Registry, load_registry
@@ -452,20 +450,13 @@ default_role = "developer"
     return load_registry(path)
 
 
-def run(registry: Registry, *tokens: str, interactive: bool = False) -> object:
-    settings = load_settings("demo", registry)
-    catalog = load_catalog(registry, settings)
-    app = build_app("demo", registry, settings, catalog, interactive=interactive)
-    return app(tokens, exit_on_error=False, result_action="return_value")
-
-
 def test_login_then_status(registry, browser, capsys) -> None:
     browser({"state": "right", "code": "c"})
-    run(registry, "login", "vault", "--env", "qa", interactive=True)
+    run_command(registry, "login", "vault", "--env", "qa", interactive=True)
     login = capsys.readouterr()
     assert "vault for qa as developer, until 2030-01-0" in login.err
     assert "token-1" not in login.out + login.err
-    assert run(registry, "status", "--json") == 0
+    assert run_command(registry, "status", "--json") == 0
     shown = capsys.readouterr().out
     assert "token-1" not in shown
     rows = json.loads(shown)["credentials"]
@@ -490,7 +481,7 @@ default_role = "only"
     path.write_text(
         path.read_text().replace("[credentials.vault]", broken + "[credentials.vault]")
     )
-    assert run(load_registry(path), "status") == 1
+    assert run_command(load_registry(path), "status") == 1
     shown = capsys.readouterr().out
     assert "broken  qa  only  error: credential provider 'not-installed'" in shown
     assert "vault  qa  developer  not logged in" in shown
@@ -508,9 +499,9 @@ def test_a_provider_that_cannot_be_loaded(
 
 def test_status_exits_1_when_it_cannot_check(registry, fake, browser, capsys) -> None:
     browser({"state": "right", "code": "c"})
-    run(registry, "login", "vault", "--env", "qa", interactive=True)
+    run_command(registry, "login", "vault", "--env", "qa", interactive=True)
     fake.status = 503
-    assert run(registry, "status") == 1
+    assert run_command(registry, "status") == 1
     assert "qa  developer  error" in capsys.readouterr().out
 
 
@@ -558,4 +549,4 @@ def test_login_without_a_terminal_says_so(registry, demo, workspace: Path) -> No
 )
 def test_login_refuses(registry, tokens: list[str], message: str) -> None:
     with pytest.raises(GerefaError, match=message):
-        run(registry, "login", *tokens)
+        run_command(registry, "login", *tokens)

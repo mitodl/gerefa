@@ -27,7 +27,7 @@ class CredentialStatus(BaseModel):
     message: str | None = None
 
 
-def _request(
+def request_for(
     registry: Registry, name: str, environment: str, role: str, interactive: bool
 ) -> CredentialRequest:
     return CredentialRequest(
@@ -59,7 +59,9 @@ def statuses(registry: Registry) -> Iterator[CredentialStatus]:
                 )
                 try:
                     expires_at = load_provider(spec.provider).expiry(
-                        _request(registry, name, environment, role, interactive=False)
+                        request_for(
+                            registry, name, environment, role, interactive=False
+                        )
                     )
                 except UnavailableError:
                     continue
@@ -105,7 +107,9 @@ def add_commands(app: App, name: str, registry: Registry, interactive: bool) -> 
         role = choose("--role", role or spec.default_role, spec.roles)
         provider = load_provider(spec.provider)
         try:
-            found = provider.get(_request(registry, credential, env, role, interactive))
+            found = provider.get(
+                request_for(registry, credential, env, role, interactive)
+            )
         except NotLoggedInError as error:
             if interactive or not error.login:
                 raise

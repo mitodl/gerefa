@@ -11,7 +11,7 @@ from typing import Annotated
 
 from cyclopts import App, CycloptsError, Parameter
 
-from gerefa import clusters, login
+from gerefa import clusters, doctor, login, setup
 from gerefa.catalog import Catalog, load_catalog
 from gerefa.config import Settings, load_settings
 from gerefa.dispatch import execute, prepare
@@ -107,6 +107,8 @@ def build_app(
 
     login.add_commands(app, name, registry, interactive)
     clusters.add_commands(app, name, registry, interactive)
+    doctor.add_commands(app, name, registry, settings)
+    setup.add_commands(app, name, registry, settings, interactive)
 
     for extension in entry_points(group=EXTENSION_GROUP):
         if extension.name in app:

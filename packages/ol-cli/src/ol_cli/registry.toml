@@ -13,6 +13,11 @@ production = "Production"
 ol-infrastructure = "https://github.com/mitodl/ol-infrastructure"
 ol-data-platform = "https://github.com/mitodl/ol-data-platform"
 lehrer = "https://github.com/mitodl/lehrer"
+# The apps in the local Learn stack. They declare no commands.
+mit-learn = "https://github.com/mitodl/mit-learn"
+learn-frontend = "https://github.com/mitodl/learn-frontend"
+learn-ai = "https://github.com/mitodl/learn-ai"
+mitxonline = "https://github.com/mitodl/mitxonline"
 
 # A repo can only add commands to a group listed here, under the repos listed.
 [groups]
@@ -79,3 +84,78 @@ production = { url = "https://data.ol.mit.edu" }
 # One instance for the whole organization, whatever --env says.
 [services.concourse]
 shared = { url = "https://cicd.odl.mit.edu" }
+
+# `ol doctor` checks these and `ol setup` installs them. This is the only list.
+[machine]
+docker_memory_gb = 12
+root_certificate = "~/.local/share/ol-local-dev/ca/rootCA.pem"
+stack_setup = "Run ./local-dev/scripts/setup.sh in ol-infrastructure"
+ports = { 8250 = "the Vault login", 8080 = "the ToolHive login" }
+
+# Linux only. On a Mac or WSL, Docker is an app that you install yourself.
+[machine.docker_packages]
+# Its own packages are too old for the Compose plugin.
+debian-12 = []
+debian = ["docker.io", "docker-buildx", "docker-compose"]
+ubuntu = ["docker.io", "docker-buildx", "docker-compose-v2"]
+arch = ["docker", "docker-buildx", "docker-compose"]
+
+[machine.tools]
+git = { package = "git" }
+# macOS has 3.2.
+bash = { minimum = "4.0", package = "bash" }
+uv = { version = "0.13.17", minimum = "0.9.3" }
+gh = { version = "2.108.0" }
+prek = { version = "0.6.1" }
+jq = { version = "1.8.2" }
+node = { version = "24.24.0", minimum = "24.0" }
+kubectl = { version = "1.37.4", minimum = "1.28", version_args = ["version", "--client"] }
+# setup.sh uses `k3d registry create --image -v`.
+k3d = { version = "5.9.0", minimum = "5.9", version_args = ["version"] }
+# The Tiltfile refuses older versions.
+tilt = { version = "0.38.0", minimum = "0.37.7", version_args = ["version"] }
+helm = { version = "4.3.0", minimum = "3.14", version_args = ["version", "--short"] }
+mkcert = { version = "1.4.4", minimum = "1.4", version_args = ["-version"] }
+pulumi = { version = "3.280.0", minimum = "3.0", version_args = ["version"] }
+# lehrer's dagger.json sets engineVersion.
+dagger = { version = "0.21.3", minimum = "0.21.3", version_args = ["version"] }
+vault = { version = "2.2.2" }
+aws = { version = "2.44.3", minimum = "2.0", mise = "aws-cli" }
+sops = { version = "3.13.3" }
+
+[profiles.learn]
+help = "Work on MIT Learn and MITx Online in the local stack"
+tools = ["git", "bash", "uv", "gh", "prek", "jq", "node", "kubectl", "k3d", "tilt", "helm", "mkcert", "pulumi"]
+repos = ["ol-infrastructure", "mit-learn", "learn-frontend", "learn-ai", "mitxonline"]
+docker = true
+hosts = ["sso.ol.mit.test", "learn.mit.test", "api.learn.mit.test", "mitxonline.mit.test"]
+next_steps = [
+    "In ol-infrastructure, run ./local-dev/scripts/setup.sh once",
+    "Then run ./local-dev/scripts/start.sh to start the stack",
+]
+
+[profiles.data]
+help = "Work on Dagster, dbt and Superset"
+tools = ["git", "uv", "gh", "prek", "aws"]
+repos = ["ol-data-platform"]
+docker = true
+credentials = [{ name = "vault", environment = "qa" }]
+next_steps = ["In ol-data-platform, run bin/dagster-up to start Dagster"]
+
+[profiles.infra]
+help = "Work on deployed infrastructure"
+tools = ["git", "uv", "gh", "prek", "jq", "pulumi", "kubectl", "vault", "aws", "sops"]
+repos = ["ol-infrastructure"]
+credentials = [{ name = "aws-eks", environment = "production" }]
+next_steps = ["Run `ol cluster kubeconfig` to reach the clusters with kubectl"]
+
+[profiles.openedx]
+help = "Build Open edX images and run Open edX in the local stack"
+tools = ["git", "bash", "uv", "gh", "prek", "jq", "kubectl", "k3d", "tilt", "helm", "mkcert", "pulumi", "dagger"]
+repos = ["ol-infrastructure", "lehrer"]
+docker = true
+hosts = ["sso.ol.mit.test", "lms.mit.test", "studio.mit.test"]
+next_steps = [
+    "In ol-infrastructure, run ./local-dev/scripts/setup.sh once",
+    "Add openedx to enabled_apps in tilt_config.json, then run ./local-dev/scripts/start.sh",
+]
