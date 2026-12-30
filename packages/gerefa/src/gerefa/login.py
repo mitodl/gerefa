@@ -3,6 +3,7 @@
 import json
 import sys
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime
 from functools import partial
 from typing import Annotated, Literal
@@ -107,9 +108,8 @@ def add_commands(app: App, name: str, registry: Registry, interactive: bool) -> 
         role = choose("--role", role or spec.default_role, spec.roles)
         provider = load_provider(spec.provider)
         try:
-            found = provider.get(
-                request_for(registry, credential, env, role, interactive)
-            )
+            request = request_for(registry, credential, env, role, interactive)
+            found = provider.get(replace(request, explicit=True))
         except NotLoggedInError as error:
             if interactive or not error.login:
                 raise

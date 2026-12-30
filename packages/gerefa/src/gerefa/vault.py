@@ -3,8 +3,12 @@
 Each token is cached at `<address>_<role>.json`, in `$VAULT_TOKEN_CACHE_DIR`,
 `$XDG_CACHE_HOME/vault` or `~/.cache/vault`. Other tools read those files, so the name and the `token` key
 can't change without changing them too.
+
+A pipeline has no browser. It sets `VAULT_AWS_AUTH_ROLE`, and logs in with the AWS
+credentials it already has. Those tokens are never written to disk.
 """
 
+import base64
 import errno
 import fcntl
 import json
@@ -29,8 +33,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
 from gerefa.cache import cache_folder, lock, write_private
-from gerefa.credentials import Credential, CredentialRequest
-from gerefa.errors import GerefaError, NotLoggedInError, UnavailableError
+from gerefa.credentials import Credential, CredentialRequest, url_of
+from gerefa.errors import GerefaError, NotLoggedInError
 
 # Vault only accepts a redirect address that its role lists. This is the one
 # Vault's own command line uses.
@@ -42,6 +46,11 @@ REQUEST_TIMEOUT_SECONDS = 10
 SHUTDOWN_POLL_SECONDS = 0.05
 FORBIDDEN = 403
 OPEN_BROWSER = "import sys, webbrowser; webbrowser.open(sys.argv[1])"
+# The role to log in as with AWS credentials, and where Vault has that login.
+AWS_ROLE_VARIABLE = "VAULT_AWS_AUTH_ROLE"
+AWS_LOGIN_PATH = "auth/aws/login"
+STS_URL = "https://sts.amazonaws.com/"
+STS_BODY = "Action=GetCallerIdentity&Version=2011-06-15"
 # Printable, with no spaces: anything else can't go in a request header.
 TOKEN_PATTERN = r"^[!-~]+$"
 
@@ -91,6 +100,8 @@ class VaultProvider:
         """Use the cached token, or log in if someone is there to do it."""
         address = address_of(request)
         found = get_token(address, request)
+        if request.explicit:
+            _save_for_vault_cli(address, found.token)
         variables = {"VAULT_ADDR": address, "VAULT_TOKEN": found.token}
         return Credential(variables, found.expires_at)
 
@@ -101,15 +112,7 @@ class VaultProvider:
 
 def address_of(request: CredentialRequest) -> str:
     """Return the address of the Vault that a request is for."""
-    service = str(request.settings.get("service", "vault"))
-    endpoint = request.services.get(service)
-    if endpoint is None:
-        msg = f"there is no {service} in {request.environment}"
-        raise UnavailableError(msg)
-    if "url" not in endpoint:
-        msg = f"{service} in {request.environment} has no `url` in the registry"
-        raise GerefaError(msg)
-    return str(endpoint["url"]).rstrip("/")
+    return url_of(request, "vault")
 
 
 def valid_token(address: str, request: CredentialRequest) -> VaultToken:
@@ -123,12 +126,79 @@ def valid_token(address: str, request: CredentialRequest) -> VaultToken:
 
 def get_token(address: str, request: CredentialRequest) -> VaultToken:
     """Return the cached token, or log in if someone is there to do it."""
+    if aws_role := os.environ.get(AWS_ROLE_VARIABLE):
+        return _aws_login(address, aws_role)
     try:
         return valid_token(address, request)
     except NotLoggedInError:
         if not request.interactive:
             raise
     return log_in(address, request.role)
+
+
+def _save_for_vault_cli(address: str, token: str) -> None:
+    """Leave the token where the `vault` command looks for it, as its own login does.
+
+    It has room for one token, so only an explicit login may replace it.
+    """
+    try:
+        write_private(Path.home() / ".vault-token", token)
+    except OSError as error:
+        msg = f"logged in, but can't save the token for the vault command: {error}"
+        raise GerefaError(msg) from error
+    print(f"To use the vault command: export VAULT_ADDR={address}", file=sys.stderr)
+
+
+def _aws_login(address: str, role: str) -> VaultToken:
+    """Log in with this process's AWS credentials.
+
+    Vault sends the signed request to AWS to learn who made it.
+    """
+    try:
+        from botocore.auth import SigV4Auth
+        from botocore.awsrequest import AWSRequest
+        from botocore.exceptions import BotoCoreError
+        from botocore.session import Session
+    except ImportError as error:
+        msg = f"{AWS_ROLE_VARIABLE} is set, which needs `gerefa[aws]` installed"
+        raise GerefaError(msg) from error
+    try:
+        credentials = Session().get_credentials()
+        if credentials is None:
+            msg = f"{AWS_ROLE_VARIABLE} is set, but there are no AWS credentials here"
+            raise NotLoggedInError(msg)
+        signed = AWSRequest(
+            "POST",
+            STS_URL,
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+                "Host": urlsplit(STS_URL).netloc,
+            },
+            data=STS_BODY,
+        )
+        SigV4Auth(credentials, "sts", "us-east-1").add_auth(signed)
+    except BotoCoreError as error:
+        msg = f"can't get AWS credentials for the Vault login: {error}"
+        raise GerefaError(msg) from error
+    headers = json.dumps(dict(signed.headers.items()))
+    body = {
+        "role": role,
+        "iam_http_request_method": "POST",
+        "iam_request_url": base64.b64encode(STS_URL.encode()).decode(),
+        "iam_request_body": base64.b64encode(STS_BODY.encode()).decode(),
+        "iam_request_headers": base64.b64encode(headers.encode()).decode(),
+    }
+    try:
+        reply = call(_LoginReply, address, AWS_LOGIN_PATH, body=body)
+    except HTTPError as error:
+        msg = f"{address} refused the AWS login as {role}: {refusal(error)}"
+        raise GerefaError(msg) from None
+    found = _look_up(address, reply.auth.client_token)
+    if found is None:
+        msg = f"{address} rejected the token it issued"
+        raise GerefaError(msg)
+    print(f"Logged in to {address} with AWS as {role}", file=sys.stderr)
+    return found
 
 
 def cache_path(address: str, role: str) -> Path:

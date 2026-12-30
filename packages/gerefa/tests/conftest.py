@@ -1,6 +1,7 @@
 """Fixtures for a small organization with one repo."""
 
 import os
+import pwd
 import subprocess
 import sys
 from collections.abc import Callable
@@ -66,6 +67,33 @@ requires-python = ">=3.12"
 """
 
 type Write = Callable[..., Path]
+
+
+@pytest.fixture(autouse=True)
+def home(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """Keep every test away from the real home folder, which holds real logins."""
+    folder = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(folder))
+    # uv would download its Python and packages again for each test.
+    real = Path(os.path.expanduser("~" + pwd.getpwuid(os.getuid()).pw_name))
+    monkeypatch.setenv(
+        "UV_CACHE_DIR", os.environ.get("UV_CACHE_DIR", str(real / ".cache/uv"))
+    )
+    monkeypatch.setenv(
+        "UV_PYTHON_INSTALL_DIR",
+        os.environ.get("UV_PYTHON_INSTALL_DIR", str(real / ".local/share/uv/python")),
+    )
+    for name in (
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "VAULT_AWS_AUTH_ROLE",
+        "VAULT_TOKEN_CACHE_DIR",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    return folder
 
 
 @pytest.fixture

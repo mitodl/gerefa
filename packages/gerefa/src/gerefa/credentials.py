@@ -12,7 +12,7 @@ from datetime import datetime
 from importlib.metadata import entry_points
 from typing import Protocol
 
-from gerefa.errors import GerefaError, NotLoggedInError
+from gerefa.errors import GerefaError, NotLoggedInError, UnavailableError
 from gerefa.registry import Endpoint, Scalar
 
 PROVIDER_GROUP = "gerefa.credential_providers"
@@ -30,6 +30,8 @@ class CredentialRequest:
     interactive: bool
     settings: Mapping[str, Scalar] = field(default_factory=dict)
     services: Mapping[str, Endpoint] = field(default_factory=dict)
+    # True when someone ran `login`, not when a command needed the credential.
+    explicit: bool = False
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,27 @@ class CredentialProvider(Protocol):
     def expiry(self, request: CredentialRequest) -> datetime | None:
         """Return when the credential ends, without creating or logging in to one."""
         ...
+
+
+def setting(request: CredentialRequest, name: str) -> str:
+    """Return a setting the provider can't work without."""
+    if name not in request.settings:
+        msg = f"credential {request.name!r} has no `{name}` in its settings"
+        raise GerefaError(msg)
+    return str(request.settings[name])
+
+
+def url_of(request: CredentialRequest, default_service: str) -> str:
+    """Return the address of the service that a request is for."""
+    service = str(request.settings.get("service", default_service))
+    endpoint = request.services.get(service)
+    if endpoint is None:
+        msg = f"there is no {service} in {request.environment}"
+        raise UnavailableError(msg)
+    if "url" not in endpoint:
+        msg = f"{service} in {request.environment} has no `url` in the registry"
+        raise GerefaError(msg)
+    return str(endpoint["url"]).rstrip("/")
 
 
 class EnvironmentProvider:
