@@ -23,6 +23,12 @@ uv run ol commands
 
 `ol` looks for checkouts in `~/code/mitodl`. Set `OL_WORKSPACE_ROOT` if yours are somewhere else.
 
+To install `ol` from GitHub:
+
+```sh
+uv tool install "git+https://github.com/mitodl/gerefa#subdirectory=packages/ol-cli"
+```
+
 ## Development
 
 ```sh
@@ -32,6 +38,13 @@ uv run prek run --all-files
 ```
 
 A test fails if the core mentions MIT or our hostnames. Put that data in `packages/ol-cli/src/ol_cli/registry.toml`.
+
+## Release
+
+Both packages have the same version, and a tag publishes them to PyPI.
+
+1. In a pull request, set the new version in both `pyproject.toml` files and in `ol-cli`'s `gerefa==` dependency, then run `uv lock`.
+2. After it merges, tag that commit on `main`, e.g. `git tag v0.2.0 && git push origin v0.2.0`.
 
 ## License
 
