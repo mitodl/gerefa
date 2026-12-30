@@ -40,6 +40,9 @@ class Credential:
 
     variables: Mapping[str, str] = field(repr=False)
     expires_at: datetime | None = None
+    # Patterns such as `DB_*_HOST`, for variables of an earlier login that the
+    # command must not inherit from the shell.
+    clears: tuple[str, ...] = ()
 
 
 class CredentialProvider(Protocol):

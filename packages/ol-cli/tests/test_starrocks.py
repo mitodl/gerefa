@@ -19,6 +19,7 @@ import pytest
 from gerefa import browser
 from gerefa.credentials import CredentialRequest, load_provider
 from gerefa.errors import GerefaError, NotLoggedInError, UnavailableError
+from ol_cli import starrocks
 from ol_cli.starrocks import StarRocksProvider, dev_name
 
 
@@ -182,15 +183,34 @@ def test_a_session_that_is_over_needs_a_browser(keycloak, request_) -> None:
     assert keycloak.grants[-2:] == ["refresh_token", "authorization_code"]
 
 
-def test_an_outage_is_not_a_lost_session(keycloak, request_) -> None:
+def test_an_outage_is_not_a_lost_session(
+    keycloak, request_, capsys, monkeypatch
+) -> None:
     provider = StarRocksProvider()
     keycloak.lifetime = 300
     provider.get(request_)
     keycloak.fail_refresh = 502
-    with pytest.raises(GerefaError, match="502|invalid_grant") as error:
+    provider.get(request_)
+    assert "4 minutes left" in capsys.readouterr().err
+    monkeypatch.setattr(starrocks, "EXPIRY_BUFFER_SECONDS", 400)
+    with pytest.raises(GerefaError, match="HTTP 502") as error:
         provider.get(request_)
     assert not isinstance(error.value, NotLoggedInError)
     assert "authorization_code" not in keycloak.grants[1:]
+
+
+def test_a_wrong_clock_is_not_a_missing_name(keycloak, request_) -> None:
+    keycloak.lifetime = 10
+    with pytest.raises(GerefaError, match="clock"):
+        StarRocksProvider().get(request_)
+
+
+def test_status_wants_a_starrocks_name(keycloak, request_) -> None:
+    keycloak.user = None
+    with pytest.raises(GerefaError):
+        StarRocksProvider().get(request_)
+    with pytest.raises(NotLoggedInError):
+        StarRocksProvider().expiry(request_)
 
 
 def test_a_user_without_a_starrocks_name_is_told(keycloak, request_) -> None:
@@ -199,10 +219,17 @@ def test_a_user_without_a_starrocks_name_is_told(keycloak, request_) -> None:
         StarRocksProvider().get(request_)
 
 
-@pytest.mark.parametrize("text", ["", "{}", "not json", '{"id_token": "x"}'])
+def damaged(exp: object) -> bytes:
+    body = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode()
+    token = f"head.{body}.signature"
+    saved = {"username": "x", "access_token": token, "expires_at": 1, "id_token": token}
+    return json.dumps(saved).encode()
+
+
+@pytest.mark.parametrize("text", [b"", b"{}", b"\xff\xfe", damaged(None), damaged("x")])
 def test_a_damaged_cache_means_a_new_login(keycloak, request_, cache, text) -> None:
     cache.mkdir()
-    (cache / "qa.json").write_text(text)
+    (cache / "qa.json").write_bytes(text)
     with pytest.raises(NotLoggedInError):
         StarRocksProvider().expiry(request_)
     StarRocksProvider().get(request_)

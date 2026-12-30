@@ -5,6 +5,7 @@ import os
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 
 from gerefa.catalog import Command, CredentialUse
 from gerefa.config import Settings
@@ -118,10 +119,11 @@ def _credentials(
     registry: Registry,
     interactive: bool,
     provider: Callable[[str], CredentialProvider],
-) -> tuple[dict[str, str], list[str]]:
-    """Get each credential, and describe where each one came from."""
+) -> tuple[dict[str, str], list[str], list[str]]:
+    """Get each credential, what it clears, and where each one came from."""
     variables: dict[str, str] = {}
     sources: list[str] = []
+    clears: list[str] = []
     for use in uses:
         spec = registry.credentials[use.name]
         role = use.role or spec.default_role
@@ -142,6 +144,7 @@ def _credentials(
                     services=registry.endpoints(environment) | registry.shared(),
                 )
             )
+            clears += credential.clears
             for name, value in credential.variables.items():
                 variable = f"{name}{suffix}"
                 if variable in variables:
@@ -149,7 +152,7 @@ def _credentials(
                     raise GerefaError(msg)
                 variables[variable] = value
             sources.append(f"{use.name} from {environment} as {role}")
-    return variables, sources
+    return variables, clears, sources
 
 
 def prepare(
@@ -207,9 +210,14 @@ def prepare(
                 "shared": registry.shared(),
             }
         )
-        variables, sources = _credentials(
+        variables, clears, sources = _credentials(
             spec.credentials, environments, registry, interactive, provider
         )
+        child = {
+            name: value
+            for name, value in child.items()
+            if not any(fnmatchcase(name, pattern) for pattern in clears)
+        }
         child |= variables
         shown = [f"{part}: {name}" for part, name in environments.items()]
         if sources:

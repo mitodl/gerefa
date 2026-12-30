@@ -115,10 +115,12 @@ def _request_tokens(client: Client, form: Mapping[str, str]) -> Tokens:
         ) as response:
             text = response.read()
     except HTTPError as error:
-        msg = f"{client.issuer} refused the login: {_reason(error)}"
-        # Anything else, such as a 502, says nothing about the session.
-        kind = RefusedError if error.code in {400, 401} else GerefaError
-        raise kind(msg) from None
+        if error.code in {400, 401}:
+            msg = f"{client.issuer} refused the login: {_reason(error)}"
+            raise RefusedError(msg) from None
+        # Such as a 502, which says nothing about the session.
+        msg = f"{client.issuer} isn't working: HTTP {error.code}"
+        raise GerefaError(msg) from None
     except (OSError, HTTPException) as error:
         msg = f"can't reach {client.issuer}: {error}"
         raise GerefaError(msg) from error
