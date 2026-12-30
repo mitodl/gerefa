@@ -48,7 +48,7 @@ Both packages have the same version, and a tag publishes them to PyPI.
 
 Before the first release, someone has to do this once:
 
-1. In this repo's settings, create the environments `pypi-gerefa` and `pypi-ol-cli`. Limit both to tags that match `v*`, and require a reviewer. Without a reviewer, anyone who can push here can publish.
+1. In this repo's settings, create the environments `pypi-gerefa` and `pypi-ol-cli`. Limit both to tags that match `v*`, and require a reviewer, with "Prevent self-review" on. Without that, anyone who can push here can publish alone.
 2. On PyPI, add a pending trusted publisher for each project, with owner `mitodl`, repository `gerefa` and workflow `release.yml`. `gerefa` uses the environment `pypi-gerefa`, and `ol-cli` uses `pypi-ol-cli`.
 
 ## License
