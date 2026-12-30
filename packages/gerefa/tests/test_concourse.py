@@ -1,5 +1,6 @@
 """Concourse logins, with a script in place of `fly` and a small web server."""
 
+import subprocess
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -111,6 +112,13 @@ def test_login_does_not_replace_another_program(fly: Path) -> None:
     with pytest.raises(GerefaError, match="Move it away"):
         ConcourseProvider().get(request(interactive=True))
     assert other.read_text() == before
+
+
+def test_an_odd_line_from_fly_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    lines = "warning:\n\nops https://ci.example.com ops Fri, 01 Jan 2100 00:00:00 UTC\n"
+    done = subprocess.CompletedProcess([], 0, lines, "")
+    monkeypatch.setattr(concourse, "_run", lambda *_: done)
+    assert list(concourse._targets("fly")) == ["ops"]
 
 
 def test_an_unreachable_server_is_not_a_missing_login(fly: Path) -> None:

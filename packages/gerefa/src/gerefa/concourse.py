@@ -137,7 +137,11 @@ def _targets(fly: str) -> dict[str, _Target]:
         msg = f"`fly targets` failed: {listed.stderr.strip()}"
         raise GerefaError(msg)
     for line in listed.stdout.splitlines():
-        name, url, team, *expiry = line.split()
+        parts = line.split()
+        # Skip a line without a name, address and team, e.g. a warning.
+        if len(parts) < 3:
+            continue
+        name, url, team, *expiry = parts
         try:
             expires_at = datetime.strptime(" ".join(expiry), EXPIRY_FORMAT)
         except ValueError:

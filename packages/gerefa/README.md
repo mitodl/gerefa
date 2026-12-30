@@ -168,9 +168,15 @@ Both extension points are Python entry points, installed beside the distribution
 
 - `gerefa.credential_providers`: a class with two methods. `get(request)` returns a `Credential`, and `expiry(request)` says when it ends without creating one. The core includes `environment`, which copies variables that are already set. Use it in pipelines. Each source name must contain `{environment}` and `{role}`, so with the registry above a QA run reads `WAREHOUSE_QA_READONLY`. The source variables stay visible to the command, so give a pipeline only the ones it needs.
 
-  It also includes `vault`, which logs in to HashiCorp Vault with a browser and sets `VAULT_ADDR` and `VAULT_TOKEN`. The role is Vault's OIDC role, which must allow the redirect address `http://localhost:8250/oidc/callback`. The address is the `url` of the registry service called `vault`, or the one named by the `service` setting. Tokens are cached in `VAULT_TOKEN_CACHE_DIR`, `$XDG_CACHE_HOME/vault` or `~/.cache/vault`, and every command shares them.
+  It also includes `vault`, which logs in to HashiCorp Vault with a browser and sets `VAULT_ADDR` and `VAULT_TOKEN`. The role is Vault's OIDC role, which must allow the redirect address `http://localhost:8250/oidc/callback`. The address is the `url` of the registry service called `vault`, or the one named by the `service` setting. Tokens are cached in `VAULT_TOKEN_CACHE_DIR`, `$XDG_CACHE_HOME/vault` or `~/.cache/vault`, and every command shares them. `login vault` also saves the token to `~/.vault-token` for the `vault` command.
+
+  A pipeline sets `VAULT_AWS_AUTH_ROLE` to a role of Vault's AWS auth method, and `vault` then logs in with the AWS credentials the pipeline already has. It writes nothing to disk. This needs `gerefa[aws]`.
 
   `vault-aws` gets AWS credentials from the Vault AWS secrets engine at `mount`. `{role}` in the `aws_role` setting stands for the role, and the Vault login uses the OIDC role of the same name. They are cached in `$XDG_CACHE_HOME/gerefa/aws` or `~/.cache/gerefa/aws`.
+
+  `concourse` logs in with Concourse's own command, `fly`, and installs it if it isn't there. The role is the Concourse team. The `target` setting is the name `fly` saves the login under, which commands get as `FLY_TARGET`. The `hint` setting is shown before the browser opens.
+
+  For a login of your own through Keycloak, `gerefa.oidc` has the browser login and the refresh. Your provider adds the variables its commands read. `ol_cli.starrocks` is an example.
 - `gerefa.extensions`: a [cyclopts](https://cyclopts.readthedocs.io) app or function to add as a top-level command.
 
 `<name> commands --json` describes every command, its repo, effect, environments and credentials.
