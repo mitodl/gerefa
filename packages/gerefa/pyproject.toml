@@ -8,7 +8,12 @@ license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = ["cyclopts>=5.7,<6", "pydantic>=2.10,<3"]
 
+[project.optional-dependencies]
+# Logging in to Vault with AWS credentials, which only pipelines do.
+aws = ["botocore>=1.35"]
+
 [project.entry-points."gerefa.credential_providers"]
+concourse = "gerefa.concourse:ConcourseProvider"
 environment = "gerefa.credentials:EnvironmentProvider"
 vault = "gerefa.vault:VaultProvider"
 vault-aws = "gerefa.vault_aws:VaultAwsProvider"

@@ -8,7 +8,7 @@ from pydantic import AwareDatetime, BaseModel, ValidationError
 
 from gerefa import vault
 from gerefa.cache import cache_folder, lock, write_private
-from gerefa.credentials import Credential, CredentialRequest
+from gerefa.credentials import Credential, CredentialRequest, setting
 from gerefa.errors import GerefaError, NotLoggedInError
 
 # Replace credentials this long before they expire, so that a command which has
@@ -42,6 +42,10 @@ class VaultAwsProvider:
     def get(self, request: CredentialRequest) -> Credential:
         """Use the cached credentials, or ask Vault for new ones."""
         address = vault.address_of(request)
+        if vault.aws_role():
+            # A pipeline's worker keeps its disk, and another job may be next.
+            token = vault.get_token(address, request)
+            return _credential(_issue(address, token.token, request))
         path = _path(address, request)
         if found := _cached(path):
             return _credential(found)
@@ -61,7 +65,7 @@ class VaultAwsProvider:
         A Vault login is enough to get them, so its expiry counts too.
         """
         address = vault.address_of(request)
-        cached = _cached(_path(address, request))
+        cached = None if vault.aws_role() else _cached(_path(address, request))
         try:
             login = vault.valid_token(address, request)
         except NotLoggedInError:
@@ -73,20 +77,13 @@ class VaultAwsProvider:
         return max(login.expires_at, cached.expires_at)
 
 
-def _setting(request: CredentialRequest, name: str) -> str:
-    if name not in request.settings:
-        msg = f"credential {request.name!r} has no `{name}` in its settings"
-        raise GerefaError(msg)
-    return str(request.settings[name])
-
-
 def _aws_role(request: CredentialRequest) -> str:
-    return _setting(request, "aws_role").replace("{role}", request.role)
+    return setting(request, "aws_role").replace("{role}", request.role)
 
 
 def _path(address: str, request: CredentialRequest) -> Path:
     # Not in Vault's cache folder, which some containers can read.
-    parts = [address, _setting(request, "mount"), _aws_role(request)]
+    parts = [address, setting(request, "mount"), _aws_role(request)]
     name = "_".join(parts).replace("/", "_").replace(":", "_")
     return cache_folder("gerefa") / "aws" / f"{name}.json"
 
@@ -104,7 +101,7 @@ def _issue(address: str, token: str, request: CredentialRequest) -> _Cached:
     asked_at = datetime.now(UTC)
     try:
         lease = vault.call(
-            _Lease, address, f"{_setting(request, 'mount')}/creds/{role}", token=token
+            _Lease, address, f"{setting(request, 'mount')}/creds/{role}", token=token
         )
     except HTTPError as error:
         msg = (

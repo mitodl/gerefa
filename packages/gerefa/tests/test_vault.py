@@ -1,5 +1,6 @@
 """Vault login against a fake Vault and a fake browser, over real sockets."""
 
+import base64
 import json
 import os
 import socket
@@ -10,6 +11,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.metadata import EntryPoint
@@ -54,6 +56,13 @@ class FakeVault:
                 size = int(self.headers["Content-Length"])
                 body = json.loads(self.rfile.read(size))
                 fake.requested.append(body)
+                if self.path == "/v1/auth/aws/login":
+                    if body["role"] == "wrong-account":
+                        self.reply(400, {"errors": ["not a trusted principal"]})
+                        return
+                    fake.valid.add("aws-token")
+                    self.reply(200, {"auth": {"client_token": "aws-token"}})
+                    return
                 if body["role"] == "unknown":
                     self.reply(200, {"data": {"auth_url": ""}})
                     return
@@ -166,6 +175,83 @@ def test_login_caches_a_private_token(fake, browser) -> None:
     again = provider.get(request(fake.address, interactive=False))
     assert again.variables == first.variables
     assert len(fake.logins) == 1
+
+
+def test_only_an_explicit_login_changes_the_vault_commands_token(
+    fake, browser, home: Path, capsys
+) -> None:
+    saved = home / ".vault-token"
+    saved.write_text("from `vault login`")
+    browser({"state": "right", "code": "c"})
+    asked = request(fake.address, interactive=True)
+    vault.VaultProvider().get(asked)
+    assert saved.read_text() == "from `vault login`"
+    vault.VaultProvider().get(replace(asked, explicit=True))
+    assert saved.read_text() == "token-1"
+    assert stat.S_IMODE(saved.stat().st_mode) == 0o600
+    assert f"export VAULT_ADDR={fake.address}" in capsys.readouterr().err
+
+
+@pytest.fixture
+def pipeline(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
+    """Set what a pipeline has: AWS credentials and a role, and no browser."""
+    monkeypatch.setenv("VAULT_AWS_AUTH_ROLE", "worker")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "hidden")
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "session")
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+
+def test_a_pipeline_logs_in_with_aws(fake, pipeline, home: Path) -> None:
+    asked = replace(request(fake.address, interactive=False), explicit=True)
+    found = vault.VaultProvider().get(asked)
+    assert found.variables["VAULT_TOKEN"] == "aws-token"
+    (sent,) = fake.requested
+    assert sent["role"] == "worker"
+    assert sent["iam_http_request_method"] == "POST"
+    plain = {
+        name: base64.b64decode(sent[f"iam_request_{name}"]).decode()
+        for name in ("url", "body", "headers")
+    }
+    assert plain["url"] == "https://sts.amazonaws.com/"
+    assert plain["body"] == "Action=GetCallerIdentity&Version=2011-06-15"
+    headers = json.loads(plain["headers"])
+    assert headers["X-Amz-Security-Token"] == "session"
+    assert "Credential=AKIDEXAMPLE/" in headers["Authorization"]
+    assert "/us-east-1/sts/aws4_request" in headers["Authorization"]
+    assert "hidden" not in json.dumps(plain)
+    # The token stays in memory: workers keep their disks between builds.
+    assert not vault.cache_path(fake.address, "developer").exists()
+    assert not (home / ".vault-token").exists()
+
+
+def test_a_pipelines_status_ignores_a_cached_token(fake, pipeline) -> None:
+    path = vault.cache_path(fake.address, "developer")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"token": "persons"}))
+    fake.valid.add("persons")
+    with pytest.raises(NotLoggedInError, match="with AWS as worker"):
+        vault.VaultProvider().expiry(request(fake.address, interactive=False))
+    assert fake.requested == []
+
+
+def test_a_refused_aws_login_says_why(fake, pipeline, monkeypatch) -> None:
+    monkeypatch.setenv("VAULT_AWS_AUTH_ROLE", "wrong-account")
+    with pytest.raises(GerefaError, match="as wrong-account: not a trusted principal"):
+        vault.VaultProvider().get(request(fake.address, interactive=False))
+
+
+def test_a_pipeline_without_aws_credentials(fake, pipeline, monkeypatch) -> None:
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+        monkeypatch.delenv(name)
+    with pytest.raises(NotLoggedInError, match="no AWS credentials here"):
+        vault.VaultProvider().get(request(fake.address, interactive=False))
+
+
+def test_an_aws_login_without_botocore(fake, pipeline, monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "botocore.auth", None)
+    with pytest.raises(GerefaError, match=r"gerefa\[aws\]"):
+        vault.VaultProvider().get(request(fake.address, interactive=False))
 
 
 def test_login_binds_the_code_to_this_process(fake, browser) -> None:

@@ -51,6 +51,15 @@ roles = ["readonly", "developer"]
 default_role = "developer"
 settings = { mount = "aws-mitx", aws_role = "eks-cluster-shared-{role}-role" }
 
+# The production Concourse runs every pipeline we look up. The role is the team, and
+# `ol pr where` expects fly's target to have the team's name.
+[credentials.fly]
+provider = "concourse"
+environment = "production"
+roles = ["infrastructure", "main"]
+default_role = "infrastructure"
+settings = { target = "{role}", hint = "In the browser, choose GitHub. Any member of the mitodl organization gets access." }
+
 [clusters]
 credential = "aws-eks"
 region = "us-east-1"
