@@ -92,6 +92,27 @@ def test_a_login_keeps_stdout_clean(fly: Path, capfd) -> None:
     assert "-t ops sync" in calls
 
 
+def test_a_login_for_another_command_updates_fly(fly: Path) -> None:
+    ConcourseProvider().get(request(interactive=True))
+    assert "-t ops sync" in (fly / "calls").read_text()
+    (fly / "calls").unlink()
+    # With a login already there, a command doesn't wait for a version check.
+    ConcourseProvider().get(request(interactive=True))
+    assert "sync" not in (fly / "calls").read_text()
+
+
+def test_login_does_not_replace_another_program(fly: Path) -> None:
+    (fly / "bin" / "fly").unlink()
+    other = fly / ".local/bin/fly"
+    other.parent.mkdir(parents=True)
+    other.write_text("#!/bin/sh\necho fly v0.3.1\n")
+    other.chmod(0o755)
+    before = other.read_text()
+    with pytest.raises(GerefaError, match="Move it away"):
+        ConcourseProvider().get(request(interactive=True))
+    assert other.read_text() == before
+
+
 def test_an_unreachable_server_is_not_a_missing_login(fly: Path) -> None:
     (fly / "targets").write_text(VALID)
     (fly / "status").write_text("please login again.\n\ndial tcp: no such host")

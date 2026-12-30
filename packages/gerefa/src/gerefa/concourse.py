@@ -44,6 +44,7 @@ class ConcourseProvider:
     def get(self, request: CredentialRequest) -> Credential:
         """Use fly's saved login, or log in if someone is there to do it."""
         name = _target_name(request)
+        check_version = request.explicit
         try:
             expires_at = self.expiry(request)
         except NotLoggedInError:
@@ -54,8 +55,9 @@ class ConcourseProvider:
                     expires_at = self.expiry(request)
                 except NotLoggedInError:
                     _log_in(name, request)
+                    check_version = True
                     expires_at = self.expiry(request)
-        if request.explicit:
+        if check_version:
             _match_server(name, url_of(request, "concourse"))
         return Credential({"FLY_TARGET": name}, expires_at)
 
@@ -181,6 +183,9 @@ def _download(url: str) -> str:
         "platform": "darwin" if sys.platform == "darwin" else "linux",
     }
     path = _installed_path()
+    if path.exists() or path.is_symlink():
+        msg = f"{path} isn't a working Concourse fly. Move it away, then log in"
+        raise GerefaError(msg)
     print(f"Installing fly from {url} to {path}", file=sys.stderr)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
