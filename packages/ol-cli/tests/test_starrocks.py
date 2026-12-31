@@ -1,6 +1,7 @@
 """StarRocks login against a fake Keycloak and a fake browser, over real sockets."""
 
 import base64
+import contextlib
 import hashlib
 import json
 import socket
@@ -19,6 +20,7 @@ import pytest
 from gerefa import browser
 from gerefa.credentials import CredentialRequest, load_provider
 from gerefa.errors import GerefaError, NotLoggedInError, UnavailableError
+from gerefa.tunnel import Target
 from ol_cli import starrocks
 from ol_cli.starrocks import StarRocksProvider, dev_name
 
@@ -254,3 +256,95 @@ def test_ci_has_no_personal_login(request_) -> None:
 def test_dev_names_match_the_old_script(username: str, name: str) -> None:
     found = {"preferred_username": username, "sub": "1234-ABCD-5678"}
     assert dev_name(found) == name
+
+
+def wait_for(check) -> None:
+    deadline = time.monotonic() + 5
+    while not check():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+@pytest.fixture
+def near(request_, monkeypatch) -> CredentialRequest:
+    """StarRocks that this machine can reach, and renewal checks that don't wait."""
+    monkeypatch.setattr(starrocks, "reachable", lambda *_: True)
+    monkeypatch.setattr(starrocks, "RENEWAL_CHECK_SECONDS", 0.02)
+    return request_
+
+
+def test_a_long_command_keeps_a_fresh_token(keycloak, near, cache, capsys) -> None:
+    path = cache / "qa.id_token"
+    keycloak.lifetime = 300
+    StarRocksProvider().get(near)
+    old = path.read_text()
+    with StarRocksProvider().beside(near) as variables:
+        assert variables == {}
+        keycloak.fail_refresh = 502
+        wait_for(lambda: len(keycloak.grants) > 4)
+        assert path.read_text() == old
+        keycloak.lifetime = 3600
+        keycloak.fail_refresh = 0
+        wait_for(lambda: path.read_text() != old)
+        sent = len(keycloak.grants)
+        # bin/starrocks-auth can renew the login without writing this file.
+        path.write_text("old")
+        wait_for(lambda: path.read_text() != "old")
+        assert len(keycloak.grants) == sent
+    # One warning for the whole outage.
+    assert capsys.readouterr().err.count("Couldn't renew") == 1
+    assert "authorization_code" not in keycloak.grants[1:]
+
+
+def test_renewal_stops_with_the_command(keycloak, near) -> None:
+    keycloak.lifetime = 300
+    StarRocksProvider().get(near)
+    with StarRocksProvider().beside(near):
+        wait_for(lambda: len(keycloak.grants) > 2)
+    wait_for(lambda: not any("_keep_fresh" in t.name for t in threading.enumerate()))
+
+
+def test_an_ended_session_is_reported(keycloak, near, capsys) -> None:
+    keycloak.lifetime = 300
+    StarRocksProvider().get(near)
+    capsys.readouterr()
+    with StarRocksProvider().beside(near):
+        keycloak.fail_refresh = 400
+        found: list[str] = []
+        wait_for(lambda: found.append(capsys.readouterr().err) or any(found))
+    assert "Keycloak's session is over" in "".join(found)
+
+
+def test_out_of_reach_means_a_tunnel(keycloak, request_, monkeypatch) -> None:
+    targets = []
+
+    @contextlib.contextmanager
+    def fake(target, *, interactive):
+        targets.append((target, interactive))
+        yield 19030
+
+    monkeypatch.setattr(starrocks, "reachable", lambda *_: False)
+    monkeypatch.setattr(starrocks, "open_tunnel", fake)
+    with (
+        pytest.raises(GerefaError, match="can't reach StarRocks in qa at db"),
+        StarRocksProvider().beside(request_),
+    ):
+        pass
+    service = {
+        **request_.services["starrocks"],
+        "cluster": "data-qa",
+        "tunnel_port": 19030,
+    }
+    settings = {**request_.settings, "namespace": "sr", "kubernetes_service": "fe"}
+    asked = replace(
+        request_, services={"starrocks": service}, settings=settings, kubeconfig="k"
+    )
+    with StarRocksProvider().beside(asked) as variables:
+        assert variables == {
+            "STARROCKS_HOST": "127.0.0.1",
+            "STARROCKS_PORT": "19030",
+            "STARROCKS_QA_HOST": "127.0.0.1",
+            "DBT_STARROCKS_HOST": "127.0.0.1",
+            "DBT_STARROCKS_PORT": "19030",
+        }
+    assert targets == [(Target("data-qa", "sr", "fe", 9030, 19030, "k"), True)]

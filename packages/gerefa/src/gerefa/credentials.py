@@ -7,10 +7,11 @@ add one without changing the core.
 
 import os
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from importlib.metadata import entry_points
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from gerefa.errors import GerefaError, NotLoggedInError, UnavailableError
 from gerefa.registry import Endpoint, Scalar
@@ -32,6 +33,8 @@ class CredentialRequest:
     services: Mapping[str, Endpoint] = field(default_factory=dict)
     # True when someone ran `login`, not when a command needed the credential.
     explicit: bool = False
+    # The file that `cluster kubeconfig` writes, for a provider that uses kubectl.
+    kubeconfig: str | None = None
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,21 @@ class CredentialProvider(Protocol):
 
     def expiry(self, request: CredentialRequest) -> datetime | None:
         """Return when the credential ends, without creating or logging in to one."""
+        ...
+
+
+@runtime_checkable
+class WorksBeside(Protocol):
+    """A provider with work to do while a command runs, such as holding a tunnel."""
+
+    def beside(
+        self, request: CredentialRequest
+    ) -> AbstractContextManager[Mapping[str, str]]:
+        """Work until the command ends. Gives variables that replace those of `get`.
+
+        This runs in a process of its own, and only before it gives the variables may
+        it ask someone to log in.
+        """
         ...
 
 

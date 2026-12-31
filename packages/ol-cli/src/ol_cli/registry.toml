@@ -65,7 +65,7 @@ settings = { target = "{role}", hint = "In the browser, choose GitHub. Any membe
 provider = "starrocks"
 roles = ["yourself"]
 default_role = "yourself"
-settings = { client_id = "ol-starrocks-cli", callback_port = 18080 }
+settings = { client_id = "ol-starrocks-cli", callback_port = 18080, namespace = "starrocks", kubernetes_service = "lakehouse-starrocks-fe-service" }
 
 [clusters]
 credential = "aws-eks"
@@ -82,11 +82,14 @@ qa = { url = "https://sso-qa.ol.mit.edu" }
 production = { url = "https://sso.ol.mit.edu" }
 
 # An `issuer` means that StarRocks accepts your own Keycloak login. CI's doesn't.
+# `cluster` is the kubectl context to reach it through, from outside our networks,
+# and `tunnel_port` has to differ between environments. bin/starrocks-auth uses 9030
+# and 19030 for any of them, so neither can be here.
 [services.starrocks.environments]
 local = { host = "127.0.0.1", port = 9030 }
 ci = { host = "lakehouse.ci.starrocks.ol.mit.edu", port = 9030 }
-qa = { host = "lakehouse.qa.starrocks.ol.mit.edu", port = 9030, issuer = "https://sso-qa.ol.mit.edu/realms/ol-data-platform" }
-production = { host = "lakehouse.starrocks.ol.mit.edu", port = 9030, issuer = "https://sso.ol.mit.edu/realms/ol-data-platform" }
+qa = { host = "lakehouse.qa.starrocks.ol.mit.edu", port = 9030, issuer = "https://sso-qa.ol.mit.edu/realms/ol-data-platform", cluster = "data-qa", tunnel_port = 19040 }
+production = { host = "lakehouse.starrocks.ol.mit.edu", port = 9030, issuer = "https://sso.ol.mit.edu/realms/ol-data-platform", cluster = "data-production", tunnel_port = 19041 }
 
 [services.superset.environments]
 ci = { url = "https://bi-ci.ol.mit.edu" }

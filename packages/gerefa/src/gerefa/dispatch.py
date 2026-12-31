@@ -7,9 +7,15 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 
+from gerefa import beside
 from gerefa.catalog import Command, CredentialUse
 from gerefa.config import Settings
-from gerefa.credentials import CredentialProvider, CredentialRequest, load_provider
+from gerefa.credentials import (
+    CredentialProvider,
+    CredentialRequest,
+    WorksBeside,
+    load_provider,
+)
 from gerefa.errors import GerefaError, UsageError
 from gerefa.registry import TARGET_ENVIRONMENT, Registry
 
@@ -46,6 +52,8 @@ class Invocation:
     argv: list[str]
     environ: dict[str, str] = field(repr=False)
     notice: str | None = None
+    # What credentials do while the process runs.
+    works: tuple[beside.Work, ...] = ()
 
 
 def _take_options(
@@ -119,11 +127,13 @@ def _credentials(
     registry: Registry,
     interactive: bool,
     provider: Callable[[str], CredentialProvider],
-) -> tuple[dict[str, str], list[str], list[str]]:
-    """Get each credential, what it clears, and where each one came from."""
+) -> tuple[dict[str, str], list[str], list[str], list[beside.Work]]:
+    """Get each credential, what it clears and does, and where each one came from."""
     variables: dict[str, str] = {}
     sources: list[str] = []
     clears: list[str] = []
+    works: list[beside.Work] = []
+    kubeconfig = registry.clusters.kubeconfig if registry.clusters else None
     for use in uses:
         spec = registry.credentials[use.name]
         role = use.role or spec.default_role
@@ -134,17 +144,20 @@ def _credentials(
         else:
             wanted = {f"_{part.upper()}": environments[part] for part in ("from", "to")}
         for suffix, environment in wanted.items():
-            credential = provider(spec.provider).get(
-                CredentialRequest(
-                    name=use.name,
-                    environment=environment,
-                    role=role,
-                    interactive=interactive,
-                    settings=spec.settings,
-                    services=registry.endpoints(environment) | registry.shared(),
-                )
+            source = provider(spec.provider)
+            request = CredentialRequest(
+                name=use.name,
+                environment=environment,
+                role=role,
+                interactive=interactive,
+                settings=spec.settings,
+                services=registry.endpoints(environment) | registry.shared(),
+                kubeconfig=kubeconfig,
             )
+            credential = source.get(request)
             clears += credential.clears
+            if isinstance(source, WorksBeside):
+                works.append(beside.Work(spec.provider, suffix, request))
             for name, value in credential.variables.items():
                 variable = f"{name}{suffix}"
                 if variable in variables:
@@ -152,7 +165,7 @@ def _credentials(
                     raise GerefaError(msg)
                 variables[variable] = value
             sources.append(f"{use.name} from {environment} as {role}")
-    return variables, clears, sources
+    return variables, clears, sources, works
 
 
 def prepare(
@@ -187,6 +200,7 @@ def prepare(
     if spec.effect == "destructive":
         child["GEREFA_APPLY"] = "1" if APPLY_FLAG in own and not asks_help else "0"
     notice = None
+    works: list[beside.Work] = []
     args = list(spec.args)
 
     # Help has to work before a login, and without choosing an environment.
@@ -210,7 +224,7 @@ def prepare(
                 "shared": registry.shared(),
             }
         )
-        variables, clears, sources = _credentials(
+        variables, clears, sources, works = _credentials(
             spec.credentials, environments, registry, interactive, provider
         )
         child = {
@@ -229,15 +243,18 @@ def prepare(
     # -P keeps the current directory off sys.path, where a stray json.py would
     # otherwise be imported in place of the real one.
     argv += ["python", "-P", "-c", BOOTSTRAP, spec.run, command.name]
-    return Invocation([*argv, *args, *rest], child, notice)
+    return Invocation([*argv, *args, *rest], child, notice, tuple(works))
 
 
 def execute(invocation: Invocation, name: str) -> None:
     """Replace this process, so output, signals and the exit code are the command's."""
     if invocation.notice:
         print(f"{name}: {invocation.notice}", file=sys.stderr, flush=True)
+    environ = invocation.environ
+    if invocation.works:
+        environ = environ | beside.start(invocation.works)
     try:
-        os.execvpe(invocation.argv[0], invocation.argv, invocation.environ)
+        os.execvpe(invocation.argv[0], invocation.argv, environ)
     except FileNotFoundError as error:
         msg = f"can't run {invocation.argv[0]}. Is it installed?"
         raise GerefaError(msg) from error
