@@ -177,6 +177,8 @@ Both extension points are Python entry points, installed beside the distribution
   `concourse` logs in with Concourse's own command, `fly`, and installs it if it isn't there. The role is the Concourse team. The `target` setting is the name `fly` saves the login under, which commands get as `FLY_TARGET`. The `hint` setting is shown before the browser opens.
 
   For a login of your own through Keycloak, `gerefa.oidc` has the browser login and the refresh. Your provider adds the variables its commands read, and `clears` the ones that an earlier login may have left in the shell. `ol_cli.starrocks` is an example.
+
+  A provider can also have `beside(request)`, a context manager that stays open while the command runs, in a process of its own. Use it to renew a login that is shorter than the command, or to hold a tunnel open. The variables it gives replace the credential's own. `gerefa.tunnel` opens a tunnel with `kubectl port-forward`.
 - `gerefa.extensions`: a [cyclopts](https://cyclopts.readthedocs.io) app or function to add as a top-level command.
 
 `<name> commands --json` describes every command, its repo, effect, environments and credentials.

@@ -286,6 +286,8 @@ def test_an_earlier_login_in_the_shell_does_not_leak(workspace) -> None:
 
         def expiry(self, request: CredentialRequest) -> None: ...
 
+        def beside(self, request: CredentialRequest) -> None: ...
+
     spec = CommandSpec.model_validate(
         {
             "run": "a:b",
@@ -306,3 +308,10 @@ def test_an_earlier_login_in_the_shell_does_not_leak(workspace) -> None:
     )
     kept = {k: v for k, v in found.environ.items() if k.startswith("DB")}
     assert kept == {"DB_QA_HOST": "new", "DB": "x"}
+    # It has work to do while the command runs.
+    (work,) = found.works
+    assert (work.provider, work.suffix, work.request.environment) == (
+        "environment",
+        "",
+        "qa",
+    )

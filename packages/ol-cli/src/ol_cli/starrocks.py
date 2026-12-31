@@ -5,10 +5,14 @@
 change here alone.
 """
 
+import contextlib
 import re
 import sys
+import threading
 import time
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,11 +23,13 @@ from gerefa.browser import Callback
 from gerefa.cache import cache_folder, lock, write_private
 from gerefa.credentials import Credential, CredentialRequest, setting
 from gerefa.errors import GerefaError, NotLoggedInError, UnavailableError
+from gerefa.tunnel import ADDRESS, Target, open_tunnel, reachable
 
 # StarRocks checks the token each time dbt connects, which it does for every model.
 MINIMUM_SECONDS = 10 * 60
 # Treat a token as expired a little early, as bin/starrocks-auth does.
 EXPIRY_BUFFER_SECONDS = 30
+RENEWAL_CHECK_SECONDS = 60
 # What `eval "$(starrocks-auth --output env)"` may have left in the shell. A QA
 # command must not find production's login there.
 CLEARS = (
@@ -73,10 +79,9 @@ class StarRocksProvider:
         """Use the cached login, refresh it, or log in if someone is there."""
         client, host, port = _connection(request)
         environment = request.environment
-        # Two, because the one ahead may itself be waiting for the browser.
-        with lock(_folder() / f"{environment}.lock", turns=2):
+        with _lock(environment):
             session = _current(request, client)
-            token_file = _folder() / f"{environment}.id_token"
+            token_file = _token_file(environment)
             write_private(token_file, session.id_token)
         found = oidc.claims(session.access_token)
         part = environment.upper()
@@ -92,6 +97,19 @@ class StarRocksProvider:
             f"STARROCKS_{part}_ID_TOKEN_FILE": str(token_file),
         }
         return Credential(variables, session.ends_at(), CLEARS)
+
+    @contextlib.contextmanager
+    def beside(self, request: CredentialRequest) -> Iterator[Mapping[str, str]]:
+        """Keep the token file fresh, and open a tunnel if there has to be one."""
+        client, host, port = _connection(request)
+        done = threading.Event()
+        renewal = partial(_keep_fresh, request.environment, client, done)
+        threading.Thread(target=renewal, name="_keep_fresh", daemon=True).start()
+        try:
+            with _reach(request, host, port) as variables:
+                yield variables
+        finally:
+            done.set()
 
     def expiry(self, request: CredentialRequest) -> datetime | None:
         """Return when the cached login ends, without asking Keycloak."""
@@ -129,6 +147,98 @@ def _folder() -> Path:
     return cache_folder("starrocks-auth")
 
 
+def _lock(environment: str) -> contextlib.AbstractContextManager[None]:
+    # Two, because the one ahead may itself be waiting for the browser.
+    return lock(_folder() / f"{environment}.lock", turns=2)
+
+
+def _token_file(environment: str) -> Path:
+    return _folder() / f"{environment}.id_token"
+
+
+@contextlib.contextmanager
+def _reach(
+    request: CredentialRequest, host: str, port: str
+) -> Iterator[Mapping[str, str]]:
+    """Open a tunnel if StarRocks is out of reach."""
+    # The load balancer only lets our own networks in, not laptops.
+    if reachable(host, int(port)):
+        yield {}
+        return
+    service = request.services["starrocks"]
+    if "cluster" not in service:
+        msg = f"can't reach StarRocks in {request.environment} at {host}"
+        raise GerefaError(msg)
+    target = Target(
+        context=str(service["cluster"]),
+        namespace=setting(request, "namespace"),
+        service=setting(request, "kubernetes_service"),
+        port=int(port),
+        local_port=int(service["tunnel_port"]),
+        kubeconfig=request.kubeconfig,
+    )
+    with open_tunnel(target, interactive=request.interactive) as local:
+        print(
+            f"StarRocks can't be reached directly from here, so this uses a "
+            f"tunnel on port {local}.",
+            file=sys.stderr,
+        )
+        yield {
+            "STARROCKS_HOST": ADDRESS,
+            "STARROCKS_PORT": str(local),
+            f"STARROCKS_{request.environment.upper()}_HOST": ADDRESS,
+            # dbt reads its port only from here, and its host from here first.
+            "DBT_STARROCKS_HOST": ADDRESS,
+            "DBT_STARROCKS_PORT": str(local),
+        }
+
+
+def _keep_fresh(environment: str, client: oidc.Client, done: threading.Event) -> None:
+    """Renew the token file until the command ends.
+
+    dbt logs in to StarRocks again for every model, and reads the file each time.
+    """
+    warned = False
+    while not done.wait(RENEWAL_CHECK_SECONDS):
+        try:
+            with _lock(environment):
+                _renew_file(environment, client)
+            warned = False
+        # Whatever went wrong may be over in a minute, and nobody else would retry.
+        except Exception as error:  # noqa: BLE001
+            if not warned:
+                print(
+                    f"Couldn't renew the StarRocks login in {environment}: {error}. "
+                    "The command loses access when that login ends, unless you log in "
+                    "again in another terminal.",
+                    file=sys.stderr,
+                )
+            warned = True
+
+
+def _renew_file(environment: str, client: oidc.Client) -> None:
+    session = _load(environment)
+    if session and not session.usable_for(MINIMUM_SECONDS):
+        session = _refreshed(environment, client, session)
+    if not session:
+        msg = "Keycloak's session is over"
+        raise GerefaError(msg)
+    path = _token_file(environment)
+    # bin/starrocks-auth can renew the login without writing this file.
+    if not path.exists() or path.read_text("utf-8") != session.id_token:
+        write_private(path, session.id_token)
+
+
+def _refreshed(
+    environment: str, client: oidc.Client, session: _Session
+) -> _Session | None:
+    """Renew a login without a browser. None means that the session is over."""
+    if not session.refresh_token or not session.refreshable():
+        return None
+    tokens = oidc.refresh(client, session.refresh_token)
+    return _save(environment, tokens) if tokens else None
+
+
 def _connection(request: CredentialRequest) -> tuple[oidc.Client, str, str]:
     """Return how to log in, and StarRocks' host and port."""
     service = request.services.get("starrocks", {})
@@ -153,9 +263,9 @@ def _current(request: CredentialRequest, client: oidc.Client) -> _Session:
     session = _load(request.environment)
     if session and session.usable_for(MINIMUM_SECONDS):
         return session
-    if session and session.refresh_token and session.refreshable():
+    if session:
         try:
-            tokens = oidc.refresh(client, session.refresh_token)
+            renewed = _refreshed(request.environment, client, session)
         except GerefaError as error:
             if not session.usable_for(EXPIRY_BUFFER_SECONDS):
                 raise
@@ -166,10 +276,9 @@ def _current(request: CredentialRequest, client: oidc.Client) -> _Session:
                 file=sys.stderr,
             )
             return session
-        if tokens:
-            session = _save(request.environment, tokens)
-            if session.usable_for(MINIMUM_SECONDS):
-                return session
+        if renewed and renewed.usable_for(MINIMUM_SECONDS):
+            return renewed
+        session = renewed or session
     if not request.interactive:
         # Near the end of a session, a refresh can't add much time.
         if session and session.usable_for(EXPIRY_BUFFER_SECONDS):
