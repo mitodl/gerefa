@@ -23,6 +23,7 @@ from urllib.request import urlopen
 import pytest
 from run_command import run_command
 
+from gerefa import browser as browser_login
 from gerefa import cache, credentials, vault
 from gerefa.credentials import CredentialRequest
 from gerefa.errors import GerefaError, NotLoggedInError, UnavailableError
@@ -142,7 +143,7 @@ def browser(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[int]]:
             seen.extend(visit(**query) for query in redirects)
 
         monkeypatch.setattr(
-            vault,
+            browser_login,
             "_open_browser",
             lambda _url: threading.Thread(target=browse, daemon=True).start(),
         )
@@ -254,11 +255,16 @@ def test_an_aws_login_without_botocore(fake, pipeline, monkeypatch) -> None:
         vault.VaultProvider().get(request(fake.address, interactive=False))
 
 
+def test_vaults_own_redirect_address() -> None:
+    assert (vault.CALLBACK_PORT, vault.CALLBACK_PATH) == (8250, "/oidc/callback")
+
+
 def test_login_binds_the_code_to_this_process(fake, browser) -> None:
     browser({"state": "right", "code": "c"})
     vault.log_in(fake.address, "developer")
     (sent,), (used,) = fake.requested, fake.logins
-    assert sent["redirect_uri"] == "http://localhost:8250/oidc/callback"
+    port = vault.CALLBACK_PORT
+    assert sent["redirect_uri"] == f"http://localhost:{port}/oidc/callback"
     assert used["client_nonce"] == sent["client_nonce"]
     assert len(sent["client_nonce"]) > 30
 
@@ -290,7 +296,7 @@ def test_a_refused_login_says_why(fake, browser) -> None:
 
 
 def test_login_gives_up(fake, browser, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(vault, "LOGIN_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(browser_login, "LOGIN_TIMEOUT_SECONDS", 0.2)
     browser()
     with pytest.raises(GerefaError, match="nobody finished"):
         vault.log_in(fake.address, "developer")
@@ -393,7 +399,9 @@ def test_a_browser_cannot_touch_the_output(tmp_path: Path) -> None:
     browser = tmp_path / "browser"
     browser.write_text("#!/bin/sh\necho noise\necho noise >&2\nsleep 5\n")
     browser.chmod(0o755)
-    code = "from gerefa import vault; vault._open_browser('http://x'); print('token')"
+    code = (
+        "from gerefa import browser; browser._open_browser('http://x'); print('token')"
+    )
     done = subprocess.run(
         [sys.executable, "-c", code],
         env=os.environ | {"BROWSER": str(browser)},
@@ -420,11 +428,11 @@ def test_slow_clients_do_not_hold_up_the_login(
             connection.close()
 
     monkeypatch.setattr(
-        vault,
+        browser_login,
         "_open_browser",
         lambda _url: threading.Thread(target=browse, daemon=True).start(),
     )
-    monkeypatch.setattr(vault, "LOGIN_TIMEOUT_SECONDS", 3)
+    monkeypatch.setattr(browser_login, "LOGIN_TIMEOUT_SECONDS", 3)
     try:
         assert vault.log_in(fake.address, "developer").token == "token-1"
     finally:

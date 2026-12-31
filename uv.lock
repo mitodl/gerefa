@@ -386,10 +386,14 @@ version = "0.1.0"
 source = { editable = "packages/ol-cli" }
 dependencies = [
     { name = "gerefa" },
+    { name = "pydantic" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "gerefa", editable = "packages/gerefa" }]
+requires-dist = [
+    { name = "gerefa", editable = "packages/gerefa" },
+    { name = "pydantic", specifier = ">=2.10,<3" },
+]
 
 [[package]]
 name = "packaging"

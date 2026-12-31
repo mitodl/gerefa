@@ -6,10 +6,13 @@ readme = "README.md"
 license = "BSD-3-Clause"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
-dependencies = ["gerefa>=0.1.0"]
+dependencies = ["gerefa>=0.1.0", "pydantic>=2.10,<3"]
 
 [project.scripts]
 ol = "ol_cli:main"
+
+[project.entry-points."gerefa.credential_providers"]
+starrocks = "ol_cli.starrocks:StarRocksProvider"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]

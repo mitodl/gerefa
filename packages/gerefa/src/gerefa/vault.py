@@ -9,29 +9,24 @@ credentials it already has. Those tokens are never written to disk.
 """
 
 import base64
-import errno
 import fcntl
 import json
 import os
 import re
 import secrets
-import socket
-import subprocess
 import sys
-import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from http.client import HTTPException
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request, build_opener
 
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
+from gerefa.browser import Callback, NoRedirects, wait_for_code
 from gerefa.cache import cache_folder, lock, write_private
 from gerefa.credentials import Credential, CredentialRequest, url_of
 from gerefa.errors import GerefaError, NotLoggedInError
@@ -40,12 +35,8 @@ from gerefa.errors import GerefaError, NotLoggedInError
 # Vault's own command line uses.
 CALLBACK_PORT = 8250
 CALLBACK_PATH = "/oidc/callback"
-REDIRECT_URI = f"http://localhost:{CALLBACK_PORT}{CALLBACK_PATH}"
-LOGIN_TIMEOUT_SECONDS = 180
 REQUEST_TIMEOUT_SECONDS = 10
-SHUTDOWN_POLL_SECONDS = 0.05
 FORBIDDEN = 403
-OPEN_BROWSER = "import sys, webbrowser; webbrowser.open(sys.argv[1])"
 # The role to log in as with AWS credentials, and where Vault has that login.
 AWS_ROLE_VARIABLE = "VAULT_AWS_AUTH_ROLE"
 AWS_LOGIN_PATH = "auth/aws/login"
@@ -273,13 +264,6 @@ def log_in(address: str, role: str) -> VaultToken:
     return found
 
 
-class _NoRedirects(HTTPRedirectHandler):
-    """Fail on a redirect, which would send the token to whatever host it names."""
-
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-        """Turn the redirect into an HTTPError."""
-
-
 def call[Reply: BaseModel](
     model: type[Reply],
     address: str,
@@ -295,7 +279,7 @@ def call[Reply: BaseModel](
     data = json.dumps(body).encode() if body is not None else None
     request = Request(f"{address}/v1/{path}", data=data, headers=headers)
     try:
-        with build_opener(_NoRedirects).open(
+        with build_opener(NoRedirects).open(
             request, timeout=REQUEST_TIMEOUT_SECONDS
         ) as response:
             text = response.read()
@@ -333,70 +317,11 @@ def _look_up(address: str, token: str) -> VaultToken | None:
     return VaultToken(token, reply.data.expire_time)
 
 
-class _Redirect:
-    """Where the callback leaves the outcome of the login with this `state`."""
-
-    def __init__(self, state: str) -> None:
-        self.state = state
-        self.code: str | None = None
-        self.refusal: str | None = None
-        self.arrived = threading.Event()
-
-
-class _CallbackServer(ThreadingHTTPServer):
-    """Listen on one loopback address.
-
-    Each connection gets a thread, so that a slow client can't hold up the
-    login's own redirect.
-    """
-
-    def __init__(self, family: socket.AddressFamily, host: str, found: _Redirect):
-        self.address_family = family
-        self.found = found
-        super().__init__((host, CALLBACK_PORT), _CallbackHandler)
-
-    def handle_error(self, request: object, client_address: object) -> None:
-        """Ignore a broken connection. The login's own redirect may still come."""
-
-
-class _CallbackHandler(BaseHTTPRequestHandler):
-    server: _CallbackServer
-    timeout = 5
-
-    def do_GET(self) -> None:
-        parts = urlsplit(self.path)
-        query = {name: values[0] for name, values in parse_qs(parts.query).items()}
-        # Anything on this machine, or any web page, can send a request here. One
-        # without this login's state is somebody else's, so keep waiting.
-        if parts.path != CALLBACK_PATH or not secrets.compare_digest(
-            query.get("state", "").encode(), self.server.found.state.encode()
-        ):
-            self._reply(400, "This isn't the login that is in progress.")
-        elif code := query.get("code"):
-            self._reply(200, "Go back to the terminal. You can close this tab.")
-            self.server.found.code = code
-            self.server.found.arrived.set()
-        else:
-            self._reply(400, "The login failed. The terminal says why.")
-            self.server.found.refusal = query.get("error_description") or query.get(
-                "error", "no code was returned"
-            )
-            self.server.found.arrived.set()
-
-    def _reply(self, status: int, text: str) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self.end_headers()
-        self.wfile.write(text.encode())
-
-    def log_message(self, format: str, *args: object) -> None:
-        """Keep the authorization code out of the terminal."""
-
-
 def _browser_login(address: str, role: str) -> str:
     """Run Vault's OIDC login and return the new token."""
     # Vault ties the login to this value, so a stolen code can't be used alone.
     client_nonce = secrets.token_urlsafe(32)
+    callback = Callback(CALLBACK_PORT, CALLBACK_PATH)
     try:
         url = call(
             _AuthUrlReply,
@@ -404,7 +329,7 @@ def _browser_login(address: str, role: str) -> str:
             "auth/oidc/oidc/auth_url",
             body={
                 "role": role,
-                "redirect_uri": REDIRECT_URI,
+                "redirect_uri": callback.url,
                 "client_nonce": client_nonce,
             },
         ).data.auth_url
@@ -416,7 +341,7 @@ def _browser_login(address: str, role: str) -> str:
             msg = f"{address} sent a login address without a state and nonce"
             raise GerefaError(msg)
         state, nonce = query["state"][0], query["nonce"][0]
-        code = _wait_for_code(url, state)
+        code = wait_for_code(url, state, callback)
         reply = call(
             _LoginReply,
             address,
@@ -434,64 +359,3 @@ def _browser_login(address: str, role: str) -> str:
         msg = f"{address} refused the login as {role}: {refusal(error)}"
         raise GerefaError(msg) from None
     return reply.auth.client_token
-
-
-def _listen(found: _Redirect) -> list[_CallbackServer]:
-    """Listen on both loopback addresses, since `localhost` can mean either.
-
-    Listening on only one would let another process take the other and receive
-    the redirect.
-    """
-    servers: list[_CallbackServer] = []
-    try:
-        servers.append(_CallbackServer(socket.AF_INET, "127.0.0.1", found))
-        try:
-            servers.append(_CallbackServer(socket.AF_INET6, "::1", found))
-        except OSError as error:
-            # This machine has no IPv6, so nothing else can listen there either.
-            if error.errno not in {errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT}:
-                raise
-    except OSError as error:
-        for server in servers:
-            server.server_close()
-        msg = f"can't listen on port {CALLBACK_PORT} for the login: {error}"
-        raise GerefaError(msg) from error
-    return servers
-
-
-def _open_browser(url: str) -> None:
-    """Open a browser that can't touch this command's output.
-
-    Its own output would land in what this command prints for another program, and
-    a browser that stays open would keep a pipe from ending.
-    """
-    shown = sys.stderr if sys.stderr.isatty() else subprocess.DEVNULL
-    # A text browser doesn't return until it closes, so don't wait for it.
-    subprocess.Popen(
-        [sys.executable, "-I", "-c", OPEN_BROWSER, url],
-        stdout=shown,
-        stderr=shown,
-    )
-
-
-def _wait_for_code(url: str, state: str) -> str:
-    found = _Redirect(state)
-    servers = _listen(found)
-    for server in servers:
-        threading.Thread(
-            target=server.serve_forever, args=(SHUTDOWN_POLL_SECONDS,), daemon=True
-        ).start()
-    try:
-        print(f"Log in with your browser. If it doesn't open:\n{url}", file=sys.stderr)
-        _open_browser(url)
-        if not found.arrived.wait(LOGIN_TIMEOUT_SECONDS):
-            msg = f"nobody finished the login within {LOGIN_TIMEOUT_SECONDS} seconds"
-            raise GerefaError(msg)
-    finally:
-        for server in servers:
-            server.shutdown()
-            server.server_close()
-    if found.code is None:
-        msg = f"the login failed: {found.refusal}"
-        raise GerefaError(msg)
-    return found.code

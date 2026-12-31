@@ -2,7 +2,7 @@
 
 The `ol` command: MIT Open Learning's distribution of [gerefa](https://github.com/mitodl/gerefa).
 
-This package is data and an entry point. `registry.toml` lists our environments, repos, command groups and service endpoints. Nothing in it is secret.
+`registry.toml` lists our environments, repos, command groups and service endpoints. Nothing in it is secret. The only code here is the StarRocks login, which follows rules that only we have.
 
 Settings are read in this order, and a later one wins:
 

@@ -6,6 +6,12 @@ from pathlib import Path
 
 import pytest
 
+from gerefa import dispatch
+from gerefa.catalog import Command, CommandSpec
+from gerefa.config import Settings
+from gerefa.credentials import Credential, CredentialRequest
+from gerefa.registry import load_registry
+
 SHOW = """
 import json, os, sys
 
@@ -271,3 +277,32 @@ def test_missing_uv_is_explained(write_repo, demo) -> None:
     result = demo("thing", "run", PATH="/nonexistent")
     assert result.returncode == 2
     assert "can't run uv" in result.stderr
+
+
+def test_an_earlier_login_in_the_shell_does_not_leak(workspace) -> None:
+    class Provider:
+        def get(self, request: CredentialRequest) -> Credential:
+            return Credential({"DB_QA_HOST": "new"}, clears=("DB_*_HOST", "DB_TOKEN"))
+
+        def expiry(self, request: CredentialRequest) -> None: ...
+
+    spec = CommandSpec.model_validate(
+        {
+            "run": "a:b",
+            "help": "x",
+            "effect": "read",
+            "env": {"mode": "single", "allowed": ["qa"], "default": "qa"},
+            "credentials": ["db"],
+        }
+    )
+    shell = {"DB_QA_HOST": "old", "DB_PRODUCTION_HOST": "p", "DB_TOKEN": "t", "DB": "x"}
+    found = dispatch.prepare(
+        Command("thing run", "tools", workspace, spec),
+        [],
+        load_registry(workspace / "registry.toml"),
+        Settings(workspace_root=workspace),
+        environ=shell,
+        provider=lambda _: Provider(),
+    )
+    kept = {k: v for k, v in found.environ.items() if k.startswith("DB")}
+    assert kept == {"DB_QA_HOST": "new", "DB": "x"}
